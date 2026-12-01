@@ -9,7 +9,7 @@
   "scripts": {
     "release": "changeset publish",
     "dev": "NODE_ENV=development GRAPHILE_ENV=development bun run --watch src/server.ts",
-    "build": "bun build --target node --outdir build src/server.ts",
+    "build": "bun build --target node --outdir build --external better-auth --external 'better-auth/*' src/server.ts",
     "start": "NODE_ENV=production GRAPHILE_ENV=production bun run src/scripts/db/migrate.ts && NODE_ENV=production GRAPHILE_ENV=production bun run build/server.js",
     "lint": "biome lint",
     "format": "biome format --write",
