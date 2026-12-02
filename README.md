@@ -14,7 +14,7 @@ This is a template repository for a GraphQL-API-enhanced server powered by [Elys
   - [Simplify inflection](https://github.com/graphile/simplify-inflection) for cleaner schema naming
   - No [N+1 problem](https://hygraph.com/blog/graphql-n-1-problem)
 - 🔒 **Security**:
-  - [GraphQL Armor](https://escape.tech/graphql-armor) for securing GraphQL endpoints with operation complexity limits, depth limits, and more
+  - [GraphQL Armor](https://escape.tech/graphql-armor) for securing GraphQL endpoints with operation cost limits (`GRAPHQL_MAX_COMPLEXITY_COST`, falling back to a default limit when unset), depth limits, and more
   - Schema-wide perimeter authentication support via [`useGenericAuth`](https://the-guild.dev/graphql/envelop/plugins/use-generic-auth)
   - JWT validation with remote JWKS support via [jose](https://github.com/panva/jose)
   - CORS with configurable allowed origins
@@ -107,6 +107,8 @@ bun test:watch
 # or test with coverage reporting
 bun test:coverage
 ```
+
+Tests start a throwaway PostgreSQL container (Docker required) on a free port, labeled `<package name>.test-db` with the owning test process's pid. A run only removes its own repo's containers whose run has exited, so concurrent runs (other worktrees, other services) never remove each other's databases.
 
 ## License
 
