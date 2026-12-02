@@ -27,7 +27,9 @@ let container: PostgresContainer | null = null;
  */
 const waitForPostgres = async (
   containerName: string,
-  timeoutMs = 30000,
+  // initdb alone can take tens of seconds on a loaded machine (several suites
+  // starting containers at once), so allow well beyond a quiet start
+  timeoutMs = 120_000,
 ): Promise<void> => {
   const startTime = Date.now();
 
