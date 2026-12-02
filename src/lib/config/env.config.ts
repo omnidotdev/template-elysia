@@ -20,7 +20,15 @@ export const PORT = env.PORT ?? 4000;
 export const HOST = env.HOST ?? "0.0.0.0";
 export const DATABASE_URL = env.DATABASE_URL;
 export const AUTH_BASE_URL = env.AUTH_BASE_URL ?? "https://localhost:8000";
+/**
+ * GraphQL query cost limit. Optional: when unset or malformed the armor plugin
+ * falls back to its DEFAULT_MAX_COST, never to no limit
+ */
 export const GRAPHQL_MAX_COMPLEXITY_COST = env.GRAPHQL_MAX_COMPLEXITY_COST;
+if (!GRAPHQL_MAX_COMPLEXITY_COST)
+  console.warn(
+    "GRAPHQL_MAX_COMPLEXITY_COST not set, using the default query cost limit",
+  );
 export const CORS_ALLOWED_ORIGINS = env.CORS_ALLOWED_ORIGINS;
 /**
  * Browser origins allowed by CORS. Optional: when unset the API still boots
