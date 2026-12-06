@@ -6,6 +6,7 @@ import { useOpenTelemetry } from "@envelop/opentelemetry";
 import { useParserCache } from "@envelop/parser-cache";
 import { useValidationCache } from "@envelop/validation-cache";
 import { useDisableIntrospection } from "@graphql-yoga/plugin-disable-introspection";
+import { trace } from "@opentelemetry/api";
 import { sql } from "drizzle-orm";
 import { Elysia } from "elysia";
 import { rateLimit } from "elysia-rate-limit";
@@ -110,10 +111,19 @@ const app = new Elysia({
         createAuthenticationPlugin(),
         // disable GraphQL schema introspection in production to mitigate reverse engineering
         isProdEnv && useDisableIntrospection(),
-        useOpenTelemetry({
-          variables: true,
-          result: true,
-        }),
+        // Record operation names and timing only: variables, results, the
+        // document, and resolver args carry secrets and personal data. The global
+        // provider is passed so spans never fall back to the plugin's console
+        // exporter, which prints them into the logs
+        useOpenTelemetry(
+          {
+            variables: false,
+            result: false,
+            document: false,
+            resolvers: false,
+          },
+          trace.getTracerProvider(),
+        ),
         // parser and validation caches recommended for Grafast (https://grafast.org/grafast/servers#envelop)
         useParserCache(),
         useValidationCache(),
