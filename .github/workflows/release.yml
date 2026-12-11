@@ -19,6 +19,9 @@ permissions:
 jobs:
   release:
     name: Handle release 🦋
+    # Runs in projects scaffolded from this template, not in the template repo
+    # itself: the template has no version of its own to release
+    if: ${{ !github.event.repository.is_template }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
