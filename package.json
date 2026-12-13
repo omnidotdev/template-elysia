@@ -78,6 +78,7 @@
     "postgraphile-plugin-connection-filter": "^3.0.0-rc.1"
   },
   "overrides": {
-    "grafast": "1.0.0-rc.3"
+    "grafast": "1.0.0-rc.3",
+    "graphql-yoga": "^5.24.6"
   }
 }
