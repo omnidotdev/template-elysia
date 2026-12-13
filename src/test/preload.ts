@@ -15,7 +15,6 @@ import {
   startPostgresContainer,
   stopPostgresContainer,
 } from "./setup/startPostgresContainer";
-import { CONTAINER_NAME } from "./setup/testDatabaseUrl";
 
 import type { TestDatabase } from "./setup/createTestDatabase";
 
@@ -36,8 +35,13 @@ const cleanup = async () => {
 
   mswServer.close();
 
+  // Bounded: a client a test left checked out holds `end()` open, which would
+  // time the hook out before the container is removed
   if (globalThis.__TEST_DATABASE__) {
-    await globalThis.__TEST_DATABASE__.cleanup();
+    await Promise.race([
+      globalThis.__TEST_DATABASE__.cleanup(),
+      Bun.sleep(2_000),
+    ]);
   }
 
   await stopPostgresContainer();
@@ -46,19 +50,14 @@ const cleanup = async () => {
 };
 
 /**
- * Register cleanup handlers for various exit scenarios, before anything is
- * started so a setup that fails partway still tears down. A preload's
- * `afterAll` runs once after the last test file; `bun test` exits without
- * emitting `beforeExit`, which alone left every run's container running
+ * Register cleanup handlers, before anything is started so a setup that fails
+ * partway still tears down. A preload's `afterAll` runs once after the last
+ * test file. `bun test` emits neither `beforeExit` nor `exit`, so a teardown
+ * registered only there never ran and left every run's container running (the
+ * container also has a reaper for exits that skip this hook, see
+ * startPostgresContainer)
  */
 afterAll(cleanup);
-process.on("beforeExit", cleanup);
-// Last resort for an exit that skipped the hooks: exit handlers must be
-// synchronous, so remove the container directly
-process.on("exit", () => {
-  if (!globalThis.__TEST_CLEANUP_IN_PROGRESS__)
-    Bun.spawnSync({ cmd: ["docker", "rm", "-f", CONTAINER_NAME] });
-});
 process.on("SIGINT", async () => {
   await cleanup();
   process.exit(130);

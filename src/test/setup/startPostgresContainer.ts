@@ -189,6 +189,18 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
     );
   }
 
+  // Reaper: remove the container once this process exits, however it exits.
+  // `bun test` emits no `exit` event, and a hook that times out or a killed
+  // run skips the preload's teardown
+  Bun.spawn({
+    cmd: [
+      "sh",
+      "-c",
+      `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; docker rm -f ${CONTAINER_NAME} >/dev/null 2>&1`,
+    ],
+    stdio: ["ignore", "ignore", "ignore"],
+  }).unref();
+
   const connectionUri = TEST_DATABASE_URL;
 
   // Tracked before the wait, so a start that never becomes ready is still
