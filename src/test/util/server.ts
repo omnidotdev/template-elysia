@@ -1,9 +1,13 @@
+import { useParserCache } from "@envelop/parser-cache";
+import { useValidationCache } from "@envelop/validation-cache";
 import { Elysia } from "elysia";
 import { schema } from "generated/graphql/schema.executable";
+import { useGrafast } from "grafast/envelop";
 import { createYoga } from "graphql-yoga";
 import { createWithPgClient } from "postgraphile/adaptors/pg";
 
 import createAuthenticationPlugin from "lib/graphql/plugins/authentication.plugin";
+import organizationsPlugin from "lib/graphql/plugins/organizations.plugin";
 
 export const makeElysiaApp = () => {
   const app = new Elysia();
@@ -27,7 +31,14 @@ export const makeYogaServer = (opts?: { headers?: Record<string, string> }) => {
 
   const yoga = createYoga({
     schema,
-    plugins: [createAuthenticationPlugin()],
+    // The production chain minus armor, tracing, and introspection
+    plugins: [
+      createAuthenticationPlugin(),
+      organizationsPlugin,
+      useParserCache(),
+      useValidationCache(),
+      useGrafast(),
+    ],
     context: async ({ request }) => ({
       request,
       db,

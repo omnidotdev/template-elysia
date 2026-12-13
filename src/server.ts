@@ -24,7 +24,11 @@ import {
 import { dbPool, pgPool } from "lib/db";
 import ensureDatabase from "lib/db/ensureDatabase";
 import createGraphqlContext from "lib/graphql/createGraphqlContext";
-import { armorPlugin, createAuthenticationPlugin } from "lib/graphql/plugins";
+import {
+  armorPlugin,
+  createAuthenticationPlugin,
+  organizationsPlugin,
+} from "lib/graphql/plugins";
 
 const commit = (() => {
   try {
@@ -109,6 +113,8 @@ const app = new Elysia({
       plugins: [
         ...armorPlugin,
         createAuthenticationPlugin(),
+        // after authentication, which fetches the org-membership claims
+        organizationsPlugin,
         // disable GraphQL schema introspection in production to mitigate reverse engineering
         isProdEnv && useDisableIntrospection(),
         // Record operation names and timing only: variables, results, the

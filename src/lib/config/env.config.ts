@@ -52,12 +52,16 @@ export const AUTH_WEBHOOK_SECRET = env.AUTH_WEBHOOK_SECRET;
 export const BILLING_WEBHOOK_SECRET = env.BILLING_WEBHOOK_SECRET;
 /** Billing/entitlements service base URL */
 export const BILLING_BASE_URL = env.BILLING_BASE_URL;
-/** Authorization PDP API URL */
+/**
+ * Warden (authorization PDP) API URL. Optional: tenant access is always scoped
+ * by the caller's org-membership claims, and Warden can only add denials on
+ * top of them (see lib/authz)
+ */
 export const AUTHZ_API_URL = env.AUTHZ_API_URL;
+/** Service key Warden requires on permission checks */
+export const AUTHZ_SERVICE_KEY = env.AUTHZ_SERVICE_KEY;
 /** Enable authorization checks */
 export const AUTHZ_ENABLED = env.AUTHZ_ENABLED;
-/** Protect GraphQL routes (require authentication) */
-export const PROTECT_ROUTES = env.PROTECT_ROUTES;
 /** Vortex event streaming API URL */
 export const VORTEX_API_URL = env.VORTEX_API_URL;
 /** Vortex event streaming API key */
@@ -68,5 +72,17 @@ export const INTERNAL_SERVICE_KEY = env.INTERNAL_SERVICE_KEY;
 export const SERVICE_ORGANIZATION_ID = env.SERVICE_ORGANIZATION_ID;
 
 export const isDevEnv = NODE_ENV === "development",
-  isProdEnv = NODE_ENV === "production",
-  protectRoutes = PROTECT_ROUTES === "true";
+  isProdEnv = NODE_ENV === "production";
+
+if (!AUTHZ_API_URL)
+  console.warn(
+    "AUTHZ_API_URL not set, Warden disabled (org-membership claims still scope every request)",
+  );
+if (AUTHZ_API_URL && !AUTHZ_SERVICE_KEY)
+  console.warn(
+    "AUTHZ_SERVICE_KEY not set, Warden checks will be rejected and fall back to the org-membership claims",
+  );
+if (AUTHZ_API_URL && env.WARDEN_ENFORCE !== "true")
+  console.warn(
+    "WARDEN_ENFORCE not set, Warden runs in shadow mode (org-access denials logged, not enforced)",
+  );

@@ -23,7 +23,10 @@ let container: PostgresContainer | null = null;
 
 /**
  * Wait for PostgreSQL to be ready to accept connections.
- * Uses pg_isready first, then verifies with an actual query.
+ * Uses pg_isready first, then verifies with an actual query. Both go over TCP:
+ * the image's entrypoint first runs a socket-only server to initialize the
+ * database, then restarts it, so a socket check can pass before the server
+ * the tests connect to is up
  */
 const waitForPostgres = async (
   containerName: string,
@@ -41,6 +44,8 @@ const waitForPostgres = async (
         "exec",
         containerName,
         "pg_isready",
+        "-h",
+        "127.0.0.1",
         "-U",
         POSTGRES_USER,
         "-d",
@@ -65,6 +70,8 @@ const waitForPostgres = async (
         "exec",
         containerName,
         "psql",
+        "-h",
+        "127.0.0.1",
         "-U",
         POSTGRES_USER,
         "-d",
@@ -182,17 +189,31 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
     );
   }
 
+  // Reaper: remove the container once this process exits, however it exits.
+  // `bun test` emits no `exit` event, and a hook that times out or a killed
+  // run skips the preload's teardown
+  Bun.spawn({
+    cmd: [
+      "sh",
+      "-c",
+      `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; docker rm -f ${CONTAINER_NAME} >/dev/null 2>&1`,
+    ],
+    stdio: ["ignore", "ignore", "ignore"],
+  }).unref();
+
   const connectionUri = TEST_DATABASE_URL;
 
-  // Wait for PostgreSQL to be ready
-  await waitForPostgres(CONTAINER_NAME);
-
+  // Tracked before the wait, so a start that never becomes ready is still
+  // torn down
   container = {
     getConnectionUri: () => connectionUri,
     stop: async () => {
       Bun.spawnSync({ cmd: ["docker", "rm", "-f", CONTAINER_NAME] });
     },
   };
+
+  // Wait for PostgreSQL to be ready
+  await waitForPostgres(CONTAINER_NAME);
 
   return container;
 };

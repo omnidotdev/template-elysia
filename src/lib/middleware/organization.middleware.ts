@@ -91,12 +91,15 @@ const organizationMiddleware = new Elysia({
   // Coarse org-entry gate: confirm membership via the authz provider as
   // defense-in-depth against a stale JWT claim. Per-action checks belong in
   // the route handlers (see the doc comment above)
-  const canAccess = await authz.checkPermission(
-    session.user.id,
-    "organization",
-    orgClaim.id,
-    ORGANIZATION_ACCESS_RELATION,
-  );
+  // When Warden is not configured, the membership claim above is the gate
+  const canAccess = authz
+    ? await authz.checkPermission(
+        session.user.id,
+        "organization",
+        orgClaim.id,
+        ORGANIZATION_ACCESS_RELATION,
+      )
+    : true;
 
   if (!canAccess) {
     set.status = 403;
