@@ -1,5 +1,6 @@
 import { useGenericAuth } from "@envelop/generic-auth";
 import { resolveAccessToken } from "@omnidotdev/providers";
+import { createGetOrganizationClaimsFromCache } from "@omnidotdev/providers/graphql";
 import { QueryClient } from "@tanstack/query-core";
 import ms from "ms";
 
@@ -30,6 +31,13 @@ const queryClient = new QueryClient({
 });
 
 /**
+ * Organization claims of a token's cached userinfo (empty when the token did
+ * not resolve), read by the organizations plugin after authentication
+ */
+export const getOrganizationClaimsFromCache =
+  createGetOrganizationClaimsFromCache(queryClient);
+
+/**
  * Validate user session and resolve user if successful.
  * @see https://the-guild.dev/graphql/envelop/plugins/use-generic-auth#getting-started
  */
@@ -39,14 +47,8 @@ const resolveUser: ResolveUserFn<SelectUser, GraphQLContext> = async (ctx) => {
       .get("authorization")
       ?.split("Bearer ")[1];
 
-    if (!accessToken) {
-      if (process.env.PROTECT_ROUTES !== "true") return null;
-
-      throw new AuthenticationError(
-        "Invalid or missing access token",
-        "MISSING_TOKEN",
-      );
-    }
+    // No token resolves no observer, which `protect-all` refuses
+    if (!accessToken) return null;
 
     // Resolve token (JWT or opaque) into user claims via providers
     const claims = await queryClient.ensureQueryData({
@@ -58,14 +60,11 @@ const resolveUser: ResolveUserFn<SelectUser, GraphQLContext> = async (ctx) => {
         }),
     });
 
-    if (!claims) {
-      if (process.env.PROTECT_ROUTES !== "true") return null;
-
+    if (!claims?.sub)
       throw new AuthenticationError(
         "Invalid access token or request failed",
         "INVALID_CLAIMS",
       );
-    }
 
     const insertedUser: InsertUser = {
       identityProviderId: claims.sub,
@@ -85,7 +84,7 @@ const resolveUser: ResolveUserFn<SelectUser, GraphQLContext> = async (ctx) => {
       })
       .returning();
 
-    return user;
+    return user ?? null;
   } catch (err) {
     if (err instanceof AuthenticationError) {
       console.error(`[Auth] ${err.code}: ${err.message}`);
@@ -99,15 +98,18 @@ const resolveUser: ResolveUserFn<SelectUser, GraphQLContext> = async (ctx) => {
 
 /**
  * Create authentication plugin.
- * Factory function to ensure mode is evaluated at runtime, not module load time.
+ *
+ * Always `protect-all`: every operation needs a valid access token, whatever
+ * the environment, so a missing setting can never open the API to anonymous
+ * callers. Only introspection fields are exempt (introspection itself is
+ * disabled in production)
  * @see https://the-guild.dev/graphql/envelop/plugins/use-generic-auth
  */
 const createAuthenticationPlugin = () =>
   useGenericAuth({
     contextFieldName: "observer",
     resolveUserFn: resolveUser,
-    mode:
-      process.env.PROTECT_ROUTES === "true" ? "protect-all" : "resolve-only",
+    mode: "protect-all",
   });
 
 export default createAuthenticationPlugin;

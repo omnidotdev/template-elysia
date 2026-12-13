@@ -46,6 +46,15 @@ export const generateTestToken = async (
  */
 export const TEST_TOKEN = await generateTestToken();
 
+/** Warden check base URL, set by the load-time test env */
+const WARDEN_URL = process.env.AUTHZ_API_URL ?? "https://warden.test";
+
+/**
+ * Warden checks to deny, as `user:<sub>|<relation>|organization:<id>`. Every
+ * other check is allowed
+ */
+export const wardenDenials = new Set<string>();
+
 /**
  * Create a MSW server with mocked OIDC calls.
  */
@@ -70,6 +79,19 @@ export const mswServer = setupServer(
       sub: TEST_USER.id,
       email: TEST_USER.email,
       name: TEST_USER.name,
+    });
+  }),
+
+  // Mock Warden permission checks
+  http.post(`${WARDEN_URL}/check`, async ({ request }) => {
+    const { user, relation, object } = (await request.json()) as {
+      user: string;
+      relation: string;
+      object: string;
+    };
+
+    return HttpResponse.json({
+      allowed: !wardenDenials.has(`${user}|${relation}|${object}`),
     });
   }),
 );

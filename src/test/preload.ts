@@ -3,8 +3,10 @@
 // container)
 import "./setup/testDatabaseUrl";
 
-// Set env vars before importing modules that read them at load time
-process.env.PROTECT_ROUTES = "true";
+// Load-time env, imported first so it wins over ES import hoisting
+import "./setup/testEnv";
+
+import { afterAll } from "bun:test";
 
 import { createTestDatabase } from "./setup/createTestDatabase";
 import { mswServer } from "./setup/mswServer";
@@ -13,6 +15,7 @@ import {
   startPostgresContainer,
   stopPostgresContainer,
 } from "./setup/startPostgresContainer";
+import { CONTAINER_NAME } from "./setup/testDatabaseUrl";
 
 import type { TestDatabase } from "./setup/createTestDatabase";
 
@@ -71,9 +74,18 @@ mswServer.listen({ onUnhandledRequest: "error" });
 console.log("[preload] Test environment ready.\n");
 
 /**
- * Register cleanup handlers for various exit scenarios.
+ * Register cleanup handlers for various exit scenarios. A preload's `afterAll`
+ * runs once after the last test file; `bun test` exits without emitting
+ * `beforeExit`, which alone left every run's container running
  */
+afterAll(cleanup);
 process.on("beforeExit", cleanup);
+// Last resort for an exit that skipped the hooks: exit handlers must be
+// synchronous, so remove the container directly
+process.on("exit", () => {
+  if (!globalThis.__TEST_CLEANUP_IN_PROGRESS__)
+    Bun.spawnSync({ cmd: ["docker", "rm", "-f", CONTAINER_NAME] });
+});
 process.on("SIGINT", async () => {
   await cleanup();
   process.exit(130);

@@ -15,7 +15,8 @@ This is a template repository for a GraphQL-API-enhanced server powered by [Elys
   - No [N+1 problem](https://hygraph.com/blog/graphql-n-1-problem)
 - 🔒 **Security**:
   - [GraphQL Armor](https://escape.tech/graphql-armor) for securing GraphQL endpoints with operation cost limits (`GRAPHQL_MAX_COMPLEXITY_COST`, falling back to a default limit when unset), depth limits, and more
-  - Schema-wide perimeter authentication support via [`useGenericAuth`](https://the-guild.dev/graphql/envelop/plugins/use-generic-auth)
+  - Every GraphQL operation requires a valid access token via [`useGenericAuth`](https://the-guild.dev/graphql/envelop/plugins/use-generic-auth), with no setting to turn it off
+  - Tenant isolation: every generated read and write is scoped to the caller (their own user row and posts) or to their workspace memberships from their access token claims, with Warden as an extra check on writes. Register every new table in `src/lib/graphql/plugins/tenantScope.plugin.ts` (and its owner in `src/lib/authz/tenancy.ts`): the schema surface test fails while any generated read or write is unscoped
   - JWT validation with remote JWKS support via [jose](https://github.com/panva/jose)
   - CORS with configurable allowed origins
   - Rate limiting with [elysia-rate-limit](https://github.com/rayriffy/elysia-rate-limit)
