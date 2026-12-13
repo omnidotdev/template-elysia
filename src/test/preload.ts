@@ -57,7 +57,9 @@ const cleanup = async () => {
  * container also has a reaper for exits that skip this hook, see
  * startPostgresContainer)
  */
-afterAll(cleanup);
+// Removing the container can outlast the default 5 second hook timeout on a
+// loaded machine
+afterAll(cleanup, { timeout: 30_000 });
 process.on("SIGINT", async () => {
   await cleanup();
   process.exit(130);
