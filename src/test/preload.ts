@@ -46,6 +46,29 @@ const cleanup = async () => {
 };
 
 /**
+ * Register cleanup handlers for various exit scenarios, before anything is
+ * started so a setup that fails partway still tears down. A preload's
+ * `afterAll` runs once after the last test file; `bun test` exits without
+ * emitting `beforeExit`, which alone left every run's container running
+ */
+afterAll(cleanup);
+process.on("beforeExit", cleanup);
+// Last resort for an exit that skipped the hooks: exit handlers must be
+// synchronous, so remove the container directly
+process.on("exit", () => {
+  if (!globalThis.__TEST_CLEANUP_IN_PROGRESS__)
+    Bun.spawnSync({ cmd: ["docker", "rm", "-f", CONTAINER_NAME] });
+});
+process.on("SIGINT", async () => {
+  await cleanup();
+  process.exit(130);
+});
+process.on("SIGTERM", async () => {
+  await cleanup();
+  process.exit(143);
+});
+
+/**
  * Global test preload - runs once before all test files.
  * Starts PostgreSQL container and runs migrations.
  *
@@ -72,25 +95,3 @@ console.log("[preload] Starting MSW server...");
 mswServer.listen({ onUnhandledRequest: "error" });
 
 console.log("[preload] Test environment ready.\n");
-
-/**
- * Register cleanup handlers for various exit scenarios. A preload's `afterAll`
- * runs once after the last test file; `bun test` exits without emitting
- * `beforeExit`, which alone left every run's container running
- */
-afterAll(cleanup);
-process.on("beforeExit", cleanup);
-// Last resort for an exit that skipped the hooks: exit handlers must be
-// synchronous, so remove the container directly
-process.on("exit", () => {
-  if (!globalThis.__TEST_CLEANUP_IN_PROGRESS__)
-    Bun.spawnSync({ cmd: ["docker", "rm", "-f", CONTAINER_NAME] });
-});
-process.on("SIGINT", async () => {
-  await cleanup();
-  process.exit(130);
-});
-process.on("SIGTERM", async () => {
-  await cleanup();
-  process.exit(143);
-});
