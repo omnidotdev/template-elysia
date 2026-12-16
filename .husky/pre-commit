@@ -1,3 +1,11 @@
+# Spell check staged files (config in `_typos.toml`); CI always runs the full
+# check, so warn instead of failing when the `typos` binary is not installed
+if command -v typos >/dev/null 2>&1; then
+  git diff --cached --name-only --diff-filter=d -z | xargs -0 -r typos --force-exclude
+else
+  echo "typos not installed, skipping local spell check (CI still runs it); install: https://github.com/crate-ci/typos#install" >&2
+fi
+
 bun knip
 bun biome check --write --staged --no-errors-on-unmatched
 bun tsc --noEmit
