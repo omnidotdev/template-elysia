@@ -1,0 +1,27 @@
+# Spell check config for typos (https://github.com/crate-ci/typos)
+# Fix a real typo instead of whitelisting it; add a word below only for a real
+# term the dictionary flags, such as a product name or an identifier
+
+[files]
+extend-exclude = [
+  # Lockfiles
+  "*.lock",
+  "*.lockb",
+  "package-lock.json",
+  # Generated output
+  "build/",
+  "dist/",
+  "target/",
+  "src/generated/",
+  "*.gen.ts",
+  "schema.graphql",
+  # Snapshots
+  "__snapshots__/",
+  "*.snap",
+  # Certificates and keys
+  "*.pem",
+  # Generated from changesets, which are checked at the source
+  "CHANGELOG.md",
+]
+
+[default.extend-words]
