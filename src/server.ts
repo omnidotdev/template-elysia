@@ -9,7 +9,6 @@ import { useDisableIntrospection } from "@graphql-yoga/plugin-disable-introspect
 import { trace } from "@opentelemetry/api";
 import { sql } from "drizzle-orm";
 import { Elysia } from "elysia";
-import { rateLimit } from "elysia-rate-limit";
 import { schema } from "generated/graphql/schema.executable";
 import { useGrafast } from "grafast/envelop";
 import webhooks from "webhooks";
@@ -29,7 +28,7 @@ import {
   createAuthenticationPlugin,
   organizationsPlugin,
 } from "lib/graphql/plugins";
-import { rateLimitKey } from "lib/rateLimit/clientKey";
+import { globalRateLimit } from "lib/rateLimit/clientKey";
 
 const commit = (() => {
   try {
@@ -72,14 +71,7 @@ const app = new Elysia({
     }),
   )
   // rate limiting
-  .use(
-    rateLimit({
-      max: 100,
-      duration: 60_000,
-      // the client the proxy recorded, never the ingress itself
-      generator: (request, server) => rateLimitKey(request, server),
-    }),
-  )
+  .use(globalRateLimit())
   // health check endpoint
   .get("/health", () => ({
     status: "ok",
