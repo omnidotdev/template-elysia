@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { resolveAccessTokenMode } from "@omnidotdev/providers/graphql";
-import { AUTH_BASE_URL } from "lib/config/env.config";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { AUTH_AUDIENCES, AUTH_BASE_URL } from "lib/config/env.config";
 import { createApiAccessTokenVerifier } from "lib/graphql/plugins/authentication.plugin";
 import { HttpResponse, http } from "msw";
 import {
@@ -193,6 +194,73 @@ describe("access token audience and client", () => {
 
     const enforce = makeVerifier("enforce");
     expect((await request(enforceToken, enforce.verifier)).status).toBe(401);
+  });
+
+  test("with no client ids, logs an opaque token in log mode and refuses it in enforce", async () => {
+    const logToken = `opaque-${crypto.randomUUID()}`;
+    const enforceToken = `opaque-${crypto.randomUUID()}`;
+    const userinfo = userinfoWithClients({
+      [logToken]: "another-product-client",
+      [enforceToken]: "another-product-client",
+    });
+    const unbound = (mode: "log" | "enforce") => {
+      const messages: string[] = [];
+      const record = (message: string) => messages.push(message);
+      const verifier = createApiAccessTokenVerifier({
+        mode,
+        clientIds: undefined,
+        logger: { info: () => {}, warn: record, error: record },
+      });
+      return { verifier, messages };
+    };
+
+    const log = unbound("log");
+    expect((await request(logToken, log.verifier)).status).toBe(200);
+    expect(log.messages.some((m) => m.includes("AUTH_CLIENT_IDS"))).toBe(true);
+    expect(
+      log.messages.some(
+        (m) =>
+          m.includes("INVALID_TOKEN_CLIENT") &&
+          m.includes("another-product-client"),
+      ),
+    ).toBe(true);
+    expect(userinfo.calls).toBe(1);
+
+    const enforce = unbound("enforce");
+    expect(enforce.messages.some((m) => m.includes("AUTH_CLIENT_IDS"))).toBe(
+      true,
+    );
+    expect((await request(enforceToken, enforce.verifier)).status).toBe(401);
+    expect(userinfo.calls).toBe(1);
+  });
+
+  test("refuses a JWT not signed with EdDSA in log mode without calling userinfo", async () => {
+    const userinfo = userinfoWithClients();
+    const { privateKey, publicKey } = await generateKeyPair("RS256");
+    const jwk = await exportJWK(publicKey);
+    mswServer.use(
+      http.get(`${AUTH_BASE_URL}/jwks`, () =>
+        HttpResponse.json({
+          keys: [{ ...jwk, kid: "rsa-key", alg: "RS256", use: "sig" }],
+        }),
+      ),
+    );
+    const now = Math.floor(Date.now() / 1000);
+    const token = await new SignJWT({
+      sub: TEST_USER.id,
+      aud: [...AUTH_AUDIENCES, `${AUTH_BASE_URL}/oauth2/userinfo`],
+      scope: "openid profile email organization",
+      jti: crypto.randomUUID(),
+    })
+      .setProtectedHeader({ alg: "RS256", kid: "rsa-key" })
+      .setIssuer(AUTH_BASE_URL)
+      .setIssuedAt(now)
+      .setExpirationTime(now + 3600)
+      .sign(privateKey);
+    const { verifier } = makeVerifier("log");
+
+    expect((await request(token, verifier)).status).toBe(401);
+    expect(userinfo.calls).toBe(0);
   });
 
   test("refuses an ID token in enforce mode without calling userinfo", async () => {
