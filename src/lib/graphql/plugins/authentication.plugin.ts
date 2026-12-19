@@ -1,10 +1,15 @@
 import { useGenericAuth } from "@envelop/generic-auth";
-import { resolveAccessToken } from "@omnidotdev/providers";
-import { createGetOrganizationClaimsFromCache } from "@omnidotdev/providers/graphql";
-import { QueryClient } from "@tanstack/query-core";
-import ms from "ms";
+import {
+  AuthenticationError as TokenRefusedError,
+  createGetOrganizationClaimsFromCache,
+} from "@omnidotdev/providers/graphql";
 
-import { AUTH_BASE_URL } from "lib/config/env.config";
+import { createAccessTokenResolver } from "lib/auth/accessToken";
+import {
+  AUTH_AUDIENCES,
+  AUTH_AUDIENCE_MODE,
+  AUTH_BASE_URL,
+} from "lib/config/env.config";
 import { userTable } from "lib/db/schema";
 
 import type { ResolveUserFn } from "@envelop/generic-auth";
@@ -21,13 +26,16 @@ class AuthenticationError extends Error {
   }
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: false,
-      staleTime: ms("2m"),
-    },
-  },
+/**
+ * Accepts only access tokens minted for this API (lib/auth/accessToken).
+ * Userinfo claims are cached per token for 30 seconds, so a token Gatekeeper
+ * stops honoring (expired, or revoked at sign-out) stops authenticating
+ * within 30 seconds
+ */
+const { resolveAccessToken, queryClient } = createAccessTokenResolver({
+  authBaseUrl: AUTH_BASE_URL,
+  audiences: AUTH_AUDIENCES,
+  mode: AUTH_AUDIENCE_MODE,
 });
 
 /**
@@ -50,15 +58,8 @@ const resolveUser: ResolveUserFn<SelectUser, GraphQLContext> = async (ctx) => {
     // No token resolves no observer, which `protect-all` refuses
     if (!accessToken) return null;
 
-    // Resolve token (JWT or opaque) into user claims via providers
-    const claims = await queryClient.ensureQueryData({
-      queryKey: ["UserInfo", { accessToken }],
-      queryFn: () =>
-        resolveAccessToken(accessToken, {
-          authBaseUrl: AUTH_BASE_URL!,
-          userinfoUrl: `${AUTH_BASE_URL}/oauth2/userinfo`,
-        }),
-    });
+    // Resolve token (JWT or opaque) into user claims
+    const claims = await resolveAccessToken(accessToken);
 
     if (!claims?.sub)
       throw new AuthenticationError(
@@ -86,7 +87,10 @@ const resolveUser: ResolveUserFn<SelectUser, GraphQLContext> = async (ctx) => {
 
     return user ?? null;
   } catch (err) {
-    if (err instanceof AuthenticationError) {
+    if (
+      err instanceof AuthenticationError ||
+      err instanceof TokenRefusedError
+    ) {
       console.error(`[Auth] ${err.code}: ${err.message}`);
     } else {
       console.error("[Auth] Unexpected error:", err);

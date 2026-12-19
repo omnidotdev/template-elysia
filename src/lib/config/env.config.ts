@@ -1,3 +1,5 @@
+import { parseAudienceMode } from "lib/auth/accessToken";
+
 /**
  * Environment variables.
  *
@@ -20,6 +22,32 @@ export const PORT = env.PORT ?? 4000;
 export const HOST = env.HOST ?? "0.0.0.0";
 export const DATABASE_URL = env.DATABASE_URL;
 export const AUTH_BASE_URL = env.AUTH_BASE_URL ?? "https://localhost:8000";
+/**
+ * Audiences a JWT access token must name in its `aud` (lib/auth/accessToken):
+ * this API's registered Gatekeeper resource, e.g. https://api.example.omni.dev,
+ * plus the resource of any other first-party caller that forwards its own
+ * token here. Comma list. Unset = every JWT is refused and only opaque tokens
+ * (validated by userinfo) are accepted
+ */
+export const AUTH_AUDIENCES = (env.AUTH_AUDIENCE ?? "")
+  .split(",")
+  .map((audience) => audience.trim())
+  .filter(Boolean);
+if (!AUTH_AUDIENCES.length)
+  console.warn(
+    "AUTH_AUDIENCE not set, every JWT access token is refused (only opaque tokens are accepted)",
+  );
+/**
+ * What a JWT minted for another audience gets (AUTH_AUDIENCE_MODE): `log`
+ * (default) still accepts it the old way and logs its `aud` and `azp`,
+ * `enforce` refuses it. Every other refusal applies in both modes. An unknown
+ * value fails boot
+ */
+export const AUTH_AUDIENCE_MODE = parseAudienceMode(env.AUTH_AUDIENCE_MODE);
+if (AUTH_AUDIENCES.length && AUTH_AUDIENCE_MODE === "log")
+  console.warn(
+    "AUTH_AUDIENCE_MODE not set to enforce, access tokens minted for another audience are accepted and logged",
+  );
 /**
  * GraphQL query cost limit. Optional: when unset or malformed the armor plugin
  * falls back to its DEFAULT_MAX_COST, never to no limit

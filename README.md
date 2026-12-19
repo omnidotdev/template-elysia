@@ -16,6 +16,7 @@ This is a template repository for a GraphQL-API-enhanced server powered by [Elys
 - 🔒 **Security**:
   - [GraphQL Armor](https://escape.tech/graphql-armor) for securing GraphQL endpoints with operation cost limits (`GRAPHQL_MAX_COMPLEXITY_COST`, falling back to a default limit when unset), depth limits, and more
   - Every GraphQL operation requires a valid access token via [`useGenericAuth`](https://the-guild.dev/graphql/envelop/plugins/use-generic-auth), with no setting to turn it off
+  - Only Gatekeeper access tokens minted for this API are accepted: a JWT must name `AUTH_AUDIENCE` (set it to the API's registered Gatekeeper resource) in its `aud`, so tokens for another API, an MCP server or only userinfo, and ID tokens, are refused; opaque tokens are accepted when Gatekeeper's userinfo accepts them. `AUTH_AUDIENCE_MODE=log` (the default) still accepts a JWT minted for another audience and logs its `aud` and `azp`; set `enforce` once the logs show none
   - Tenant isolation: every generated read and write is scoped to the caller (their own user row and posts) or to their workspace memberships from their access token claims, with Warden as an extra check on writes. Register every new table in `src/lib/graphql/plugins/tenantScope.plugin.ts` (and its owner in `src/lib/authz/tenancy.ts`): the schema surface test fails while any generated read or write is unscoped
   - JWT validation with remote JWKS support via [jose](https://github.com/panva/jose)
   - CORS with configurable allowed origins

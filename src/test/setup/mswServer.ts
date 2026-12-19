@@ -1,5 +1,5 @@
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
-import { AUTH_BASE_URL } from "lib/config/env.config";
+import { AUTH_AUDIENCES, AUTH_BASE_URL } from "lib/config/env.config";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 
@@ -26,14 +26,20 @@ testPublicJwk.use = "sig";
 testPublicJwk.alg = "RS256";
 
 /**
- * Generate a valid test JWT.
+ * Generate a valid test JWT: an access token Gatekeeper minted for this API
+ * (its audience and the userinfo endpoint, and a scope). Pass `aud` or
+ * `scope` to override them.
  */
 export const generateTestToken = async (
   claims: { sub: string } & Record<string, unknown> = { sub: TEST_USER_ID },
 ): Promise<string> => {
   const now = Math.floor(Date.now() / 1000);
 
-  return new SignJWT(claims)
+  return new SignJWT({
+    aud: [...AUTH_AUDIENCES, `${AUTH_BASE_URL}/oauth2/userinfo`],
+    scope: "openid profile email organization",
+    ...claims,
+  })
     .setProtectedHeader({ alg: "RS256", kid: "test-key-id" })
     .setIssuer(AUTH_BASE_URL)
     .setIssuedAt(now)
@@ -59,7 +65,11 @@ export const wardenDenials = new Set<string>();
  * Create a MSW server with mocked OIDC calls.
  */
 export const mswServer = setupServer(
-  // Mock JWKS endpoint for JWT verification
+  // Mock JWKS endpoints for JWT verification (Gatekeeper serves /jwks, the
+  // access token verifier's default)
+  http.get(`${AUTH_BASE_URL}/jwks`, () =>
+    HttpResponse.json({ keys: [testPublicJwk] }),
+  ),
   http.get(`${AUTH_BASE_URL}/.well-known/jwks.json`, () => {
     return HttpResponse.json({
       keys: [testPublicJwk],
