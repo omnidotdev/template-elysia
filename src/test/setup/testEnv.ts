@@ -13,6 +13,6 @@ process.env.AUTHZ_API_URL ??= "https://warden.test";
 process.env.AUTHZ_SERVICE_KEY ??= "test-warden-service-key";
 
 // JWT access tokens must name this audience (generateTestToken mints them for
-// it), and a token minted for another audience is refused outright
+// it). AUTH_AUDIENCE_MODE stays unset, so the API runs in `log` mode as a new
+// deployment does; tests that need `enforce` pass their own verifier
 process.env.AUTH_AUDIENCE ??= "https://api.template.test";
-process.env.AUTH_AUDIENCE_MODE ??= "enforce";

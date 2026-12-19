@@ -1,18 +1,25 @@
 import { useGenericAuth } from "@envelop/generic-auth";
 import {
   AuthenticationError as TokenRefusedError,
+  createAccessTokenVerifier,
+  createAuthQueryClient,
   createGetOrganizationClaimsFromCache,
+  resolveAccessTokenMode,
 } from "@omnidotdev/providers/graphql";
 
-import { createAccessTokenResolver } from "lib/auth/accessToken";
 import {
   AUTH_AUDIENCES,
   AUTH_AUDIENCE_MODE,
   AUTH_BASE_URL,
+  AUTH_CLIENT_IDS,
 } from "lib/config/env.config";
 import { userTable } from "lib/db/schema";
 
 import type { ResolveUserFn } from "@envelop/generic-auth";
+import type {
+  AccessTokenVerifier,
+  AccessTokenVerifierConfig,
+} from "@omnidotdev/providers/graphql";
 import type { InsertUser, SelectUser } from "lib/db/schema";
 import type { GraphQLContext } from "lib/graphql/createGraphqlContext";
 
@@ -26,17 +33,46 @@ class AuthenticationError extends Error {
   }
 }
 
+// Without an audience every JWT would be refused in `enforce` mode and
+// accepted unchecked in `log` mode, so the API refuses to start
+if (!AUTH_AUDIENCES.length)
+  throw new Error(
+    "AUTH_AUDIENCE is required: set it to this API's Gatekeeper resource, e.g. https://api.example.omni.dev",
+  );
+
+/** Rollout mode, resolved once so an unset value warns once */
+const accessTokenMode = resolveAccessTokenMode(AUTH_AUDIENCE_MODE);
+
 /**
- * Accepts only access tokens minted for this API (lib/auth/accessToken).
- * Userinfo claims are cached per token for 30 seconds, so a token Gatekeeper
- * stops honoring (expired, or revoked at sign-out) stops authenticating
- * within 30 seconds
+ * Userinfo claims are cached per token for 30 seconds under
+ * `["UserInfo", { accessToken }]`, so a token Gatekeeper stops honoring
+ * (expired, or revoked at sign-out) stops authenticating within 30 seconds
  */
-const { resolveAccessToken, queryClient } = createAccessTokenResolver({
-  authBaseUrl: AUTH_BASE_URL,
-  audiences: AUTH_AUDIENCES,
-  mode: AUTH_AUDIENCE_MODE,
-});
+const queryClient = createAuthQueryClient();
+
+/**
+ * Create the Gatekeeper access token check for this API. Gatekeeper is shared
+ * by every Omni product and by third-party apps people approve for one
+ * product, so a JWT must name one of `AUTH_AUDIENCE` and carry a `scope` (so
+ * an ID token is refused), and an opaque token must come from one of
+ * `AUTH_CLIENT_IDS` when that is set. In `log` mode (the default while
+ * `AUTH_AUDIENCE_MODE` is unset) a token refused only by that policy is still
+ * accepted and logged once per audience and client
+ * @param overrides - Verifier config overrides (tests)
+ */
+export const createApiAccessTokenVerifier = (
+  overrides: Partial<AccessTokenVerifierConfig> = {},
+): AccessTokenVerifier =>
+  createAccessTokenVerifier({
+    authBaseUrl: AUTH_BASE_URL,
+    audience: AUTH_AUDIENCES,
+    clientIds: AUTH_CLIENT_IDS,
+    mode: accessTokenMode,
+    queryClient,
+    ...overrides,
+  });
+
+const defaultVerifier = createApiAccessTokenVerifier();
 
 /**
  * Organization claims of a token's cached userinfo (empty when the token did
@@ -49,56 +85,58 @@ export const getOrganizationClaimsFromCache =
  * Validate user session and resolve user if successful.
  * @see https://the-guild.dev/graphql/envelop/plugins/use-generic-auth#getting-started
  */
-const resolveUser: ResolveUserFn<SelectUser, GraphQLContext> = async (ctx) => {
-  try {
-    const accessToken = ctx.request.headers
-      .get("authorization")
-      ?.split("Bearer ")[1];
+const createResolveUser =
+  (verifier: AccessTokenVerifier): ResolveUserFn<SelectUser, GraphQLContext> =>
+  async (ctx) => {
+    try {
+      const accessToken = ctx.request.headers
+        .get("authorization")
+        ?.split("Bearer ")[1];
 
-    // No token resolves no observer, which `protect-all` refuses
-    if (!accessToken) return null;
+      // No token resolves no observer, which `protect-all` refuses
+      if (!accessToken) return null;
 
-    // Resolve token (JWT or opaque) into user claims
-    const claims = await resolveAccessToken(accessToken);
+      // Resolve token (JWT or opaque) into user claims
+      const { claims } = await verifier.verify(accessToken);
 
-    if (!claims?.sub)
-      throw new AuthenticationError(
-        "Invalid access token or request failed",
-        "INVALID_CLAIMS",
-      );
+      if (!claims?.sub)
+        throw new AuthenticationError(
+          "Invalid access token or request failed",
+          "INVALID_CLAIMS",
+        );
 
-    const insertedUser: InsertUser = {
-      identityProviderId: claims.sub,
-    };
+      const insertedUser: InsertUser = {
+        identityProviderId: claims.sub,
+      };
 
-    const { identityProviderId, ...rest } = insertedUser;
+      const { identityProviderId, ...rest } = insertedUser;
 
-    const [user] = await ctx.db
-      .insert(userTable)
-      .values(insertedUser)
-      .onConflictDoUpdate({
-        target: userTable.identityProviderId,
-        set: {
-          ...rest,
-          updatedAt: new Date().toISOString(),
-        },
-      })
-      .returning();
+      const [user] = await ctx.db
+        .insert(userTable)
+        .values(insertedUser)
+        .onConflictDoUpdate({
+          target: userTable.identityProviderId,
+          set: {
+            ...rest,
+            updatedAt: new Date().toISOString(),
+          },
+        })
+        .returning();
 
-    return user ?? null;
-  } catch (err) {
-    if (
-      err instanceof AuthenticationError ||
-      err instanceof TokenRefusedError
-    ) {
-      console.error(`[Auth] ${err.code}: ${err.message}`);
-    } else {
-      console.error("[Auth] Unexpected error:", err);
+      return user ?? null;
+    } catch (err) {
+      if (
+        err instanceof AuthenticationError ||
+        err instanceof TokenRefusedError
+      ) {
+        console.error(`[Auth] ${err.code}: ${err.message}`);
+      } else {
+        console.error("[Auth] Unexpected error:", err);
+      }
+
+      return null;
     }
-
-    return null;
-  }
-};
+  };
 
 /**
  * Create authentication plugin.
@@ -109,10 +147,12 @@ const resolveUser: ResolveUserFn<SelectUser, GraphQLContext> = async (ctx) => {
  * disabled in production)
  * @see https://the-guild.dev/graphql/envelop/plugins/use-generic-auth
  */
-const createAuthenticationPlugin = () =>
+const createAuthenticationPlugin = (
+  verifier: AccessTokenVerifier = defaultVerifier,
+) =>
   useGenericAuth({
     contextFieldName: "observer",
-    resolveUserFn: resolveUser,
+    resolveUserFn: createResolveUser(verifier),
     mode: "protect-all",
   });
 
