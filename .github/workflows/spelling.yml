@@ -16,4 +16,4 @@ jobs:
 
       # Pin the exact version: each release grows the dictionary and can flag
       # new words, so Renovate bumps it through a reviewable PR
-      - uses: crate-ci/typos@v1.53.0
+      - uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
