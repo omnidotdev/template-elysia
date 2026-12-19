@@ -1,7 +1,18 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { mswServer, TEST_TOKEN } from "test/setup/mswServer";
+import { resolveAccessTokenMode } from "@omnidotdev/providers/graphql";
+import { AUTH_BASE_URL } from "lib/config/env.config";
+import { createApiAccessTokenVerifier } from "lib/graphql/plugins/authentication.plugin";
+import { HttpResponse, http } from "msw";
+import {
+  generateTestToken,
+  mswServer,
+  TEST_TOKEN,
+  TEST_USER,
+} from "test/setup/mswServer";
 import { makeYogaServer } from "test/util/server";
+
+import type { AccessTokenVerifier } from "@omnidotdev/providers/graphql";
 
 afterEach(() => {
   mswServer.resetHandlers();
@@ -59,5 +70,171 @@ describe("GraphQL auth via useAuth", () => {
     const json = await res.json();
 
     expect(json.errors).toBeUndefined();
+  });
+});
+
+/** An example first-party client whose opaque tokens the API accepts */
+const OWN_CLIENT_ID = "template-app-client";
+
+/**
+ * The verifier as the API builds it, with an example client id, the given mode
+ * and a logger that records the warnings for tokens accepted only because of
+ * `log` mode. It shares the API's userinfo cache, which the organizations
+ * plugin reads
+ */
+const makeVerifier = (mode: "log" | "enforce") => {
+  const warnings: string[] = [];
+  const verifier = createApiAccessTokenVerifier({
+    mode,
+    clientIds: OWN_CLIENT_ID,
+    logger: { info: () => {}, warn: (message) => warnings.push(message) },
+  });
+
+  return { verifier, warnings };
+};
+
+/** Run a GraphQL query with a bearer token through the given verifier */
+const request = (token: string, verifier?: AccessTokenVerifier) =>
+  makeYogaServer({
+    headers: { authorization: `Bearer ${token}` },
+    verifier,
+  }).fetch("http://test/graphql", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ query: "{ users { nodes { id } } }" }),
+  });
+
+/** Fake userinfo that names each opaque token's client and counts its calls */
+const userinfoWithClients = (clients: Record<string, string> = {}) => {
+  const counter = { calls: 0 };
+  mswServer.use(
+    http.get(`${AUTH_BASE_URL}/oauth2/userinfo`, ({ request }) => {
+      counter.calls++;
+      const token = (request.headers.get("authorization") ?? "").slice(7);
+      return HttpResponse.json({
+        sub: TEST_USER.id,
+        email: TEST_USER.email,
+        name: TEST_USER.name,
+        azp: clients[token],
+      });
+    }),
+  );
+
+  return counter;
+};
+
+describe("access token audience and client", () => {
+  test("accepts this API's JWT in enforce mode", async () => {
+    const { verifier, warnings } = makeVerifier("enforce");
+    const token = await generateTestToken({
+      sub: TEST_USER.id,
+      jti: crypto.randomUUID(),
+    });
+
+    const res = await request(token, verifier);
+
+    expect(res.status).toBe(200);
+    expect((await res.json()).errors).toBeUndefined();
+    expect(warnings).toEqual([]);
+  });
+
+  for (const audience of [
+    "https://api.keystone.omni.dev",
+    "https://mcp.runa.omni.dev/",
+  ]) {
+    test(`accepts a JWT for ${audience} with a warning in log mode, refuses it in enforce`, async () => {
+      const token = await generateTestToken({
+        sub: TEST_USER.id,
+        aud: [audience, `${AUTH_BASE_URL}/oauth2/userinfo`],
+        azp: "another-client",
+        jti: crypto.randomUUID(),
+      });
+
+      const log = makeVerifier("log");
+      const accepted = await request(token, log.verifier);
+      expect(accepted.status).toBe(200);
+      expect((await accepted.json()).errors).toBeUndefined();
+      expect(log.warnings).toHaveLength(1);
+      expect(log.warnings[0]).toContain("INVALID_TOKEN_AUDIENCE");
+      expect(log.warnings[0]).toContain(audience);
+
+      const userinfo = userinfoWithClients();
+      const enforce = makeVerifier("enforce");
+      expect((await request(token, enforce.verifier)).status).toBe(401);
+      expect(userinfo.calls).toBe(0);
+    });
+  }
+
+  test("accepts an opaque token from the API's own client in enforce mode", async () => {
+    const token = `opaque-${crypto.randomUUID()}`;
+    userinfoWithClients({ [token]: OWN_CLIENT_ID });
+    const { verifier, warnings } = makeVerifier("enforce");
+
+    const res = await request(token, verifier);
+
+    expect(res.status).toBe(200);
+    expect((await res.json()).errors).toBeUndefined();
+    expect(warnings).toEqual([]);
+  });
+
+  test("logs an opaque token from another client in log mode, refuses it in enforce", async () => {
+    const logToken = `opaque-${crypto.randomUUID()}`;
+    const enforceToken = `opaque-${crypto.randomUUID()}`;
+    userinfoWithClients({
+      [logToken]: "another-product-client",
+      [enforceToken]: "another-product-client",
+    });
+
+    const log = makeVerifier("log");
+    expect((await request(logToken, log.verifier)).status).toBe(200);
+    expect(log.warnings).toHaveLength(1);
+    expect(log.warnings[0]).toContain("INVALID_TOKEN_CLIENT");
+    expect(log.warnings[0]).toContain("another-product-client");
+
+    const enforce = makeVerifier("enforce");
+    expect((await request(enforceToken, enforce.verifier)).status).toBe(401);
+  });
+
+  test("refuses an ID token in enforce mode without calling userinfo", async () => {
+    const userinfo = userinfoWithClients();
+    const idToken = await generateTestToken({
+      sub: TEST_USER.id,
+      aud: OWN_CLIENT_ID,
+      scope: undefined,
+      jti: crypto.randomUUID(),
+    });
+    const { verifier } = makeVerifier("enforce");
+
+    expect((await request(idToken, verifier)).status).toBe(401);
+    expect(userinfo.calls).toBe(0);
+  });
+
+  test("runs in log mode when AUTH_AUDIENCE_MODE is unset", async () => {
+    expect(process.env.AUTH_AUDIENCE_MODE).toBeUndefined();
+    expect(resolveAccessTokenMode(undefined)).toBe("log");
+
+    // The plugin as the API builds it accepts another API's JWT
+    const token = await generateTestToken({
+      sub: TEST_USER.id,
+      aud: ["https://api.keystone.omni.dev", `${AUTH_BASE_URL}/oauth2/userinfo`],
+      jti: crypto.randomUUID(),
+    });
+    const res = await request(token);
+
+    expect(res.status).toBe(200);
+    expect((await res.json()).errors).toBeUndefined();
+  });
+
+  test("a userinfo outage leaves the caller signed out, not a server error", async () => {
+    mswServer.use(
+      http.get(`${AUTH_BASE_URL}/oauth2/userinfo`, () =>
+        HttpResponse.json({ error: "unavailable" }, { status: 503 }),
+      ),
+    );
+    const { verifier } = makeVerifier("enforce");
+
+    expect((await request(`opaque-${crypto.randomUUID()}`, verifier)).status).toBe(
+      401,
+    );
   });
 });
