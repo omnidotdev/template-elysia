@@ -29,6 +29,7 @@ import {
   createAuthenticationPlugin,
   organizationsPlugin,
 } from "lib/graphql/plugins";
+import { rateLimitKey } from "lib/rateLimit/clientKey";
 
 const commit = (() => {
   try {
@@ -75,6 +76,8 @@ const app = new Elysia({
     rateLimit({
       max: 100,
       duration: 60_000,
+      // the client the proxy recorded, never the ingress itself
+      generator: (request, server) => rateLimitKey(request, server),
     }),
   )
   // health check endpoint
