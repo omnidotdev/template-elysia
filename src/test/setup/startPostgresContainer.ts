@@ -3,6 +3,12 @@
 // The issue is marked resolved but still hangs with Bun as of testcontainers v11.11.0
 
 import {
+  OWNER_LABEL_SUFFIXES,
+  currentOwner,
+  isOrphanedContainer,
+  ownerLabels,
+} from "./containerOwner";
+import {
   CONTAINER_LABEL,
   CONTAINER_NAME,
   POSTGRES_DB,
@@ -107,8 +113,11 @@ const isProcessAlive = (pid: number): boolean => {
 
 /**
  * Clean up this repo's test containers left behind by runs that have exited.
- * A container belongs to a live run while the pid in its label is running, so
- * concurrent runs (another worktree of this repo) keep their databases
+ * Only containers that have exited or died, and running ones whose owner is
+ * verifiably gone (started on this host, in this pid namespace, since this
+ * boot, by a pid no longer running), are removed, so concurrent runs keep
+ * their databases even when they share the Docker daemon from another machine
+ * or pid namespace (see containerOwner)
  */
 export const cleanupOrphanedContainers = async (): Promise<void> => {
   try {
@@ -120,22 +129,39 @@ export const cleanupOrphanedContainers = async (): Promise<void> => {
         "--filter",
         `label=${CONTAINER_LABEL}`,
         "--format",
-        `{{.ID}} {{.Label "${CONTAINER_LABEL}"}}`,
+        [
+          "{{.ID}}",
+          "{{.State}}",
+          `{{.Label "${CONTAINER_LABEL}"}}`,
+          ...Object.values(OWNER_LABEL_SUFFIXES).map(
+            (suffix) => `{{.Label "${CONTAINER_LABEL}.${suffix}"}}`,
+          ),
+        ].join("\t"),
       ],
     });
 
+    const self = currentOwner();
     const orphanIds = result.stdout
       .toString()
       .trim()
       .split("\n")
       .filter(Boolean)
-      .map((line) => line.split(" "))
-      .filter(([, ownerPid]) => {
-        const pid = Number(ownerPid);
-
-        return !Number.isInteger(pid) || pid <= 0 || !isProcessAlive(pid);
+      .map((line) => {
+        const [
+          id = "",
+          state = "",
+          pid = "",
+          host = "",
+          pidNamespace = "",
+          bootId = "",
+        ] = line.split("\t");
+        return { id, state, pid, host, pidNamespace, bootId };
       })
-      .map(([id]) => id);
+      .filter(
+        (container) =>
+          container.id && isOrphanedContainer(container, self, isProcessAlive),
+      )
+      .map((container) => container.id);
 
     if (orphanIds.length > 0) {
       console.log(
@@ -163,8 +189,9 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
       "-d",
       "--name",
       CONTAINER_NAME,
-      "--label",
-      `${CONTAINER_LABEL}=${process.pid}`,
+      ...Object.entries(ownerLabels(CONTAINER_LABEL, currentOwner())).flatMap(
+        ([key, value]) => ["--label", `${key}=${value}`],
+      ),
       "--network",
       "host",
       "-e",
@@ -184,8 +211,23 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
   });
 
   if (startResult.exitCode !== 0) {
+    // A failed `docker run -d` can still leave the container behind (stuck in
+    // `created`, which the orphan cleanup never removes). The name is unique
+    // to this run, so removing by it is safe
+    Bun.spawnSync({ cmd: ["docker", "rm", "-f", CONTAINER_NAME] });
     throw new Error(
       `Failed to start PostgreSQL container: ${startResult.stderr.toString()}`,
+    );
+  }
+
+  // The ID `docker run -d` printed names exactly this run's container, so
+  // teardown never touches another run's database
+  const containerId = startResult.stdout.toString().trim();
+  if (!/^[0-9a-f]{12,64}$/.test(containerId)) {
+    // The name is unique to this run, so removing by it is safe here
+    Bun.spawnSync({ cmd: ["docker", "rm", "-f", CONTAINER_NAME] });
+    throw new Error(
+      `Unexpected container ID from docker run: ${JSON.stringify(containerId)}`,
     );
   }
 
@@ -196,7 +238,7 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
     cmd: [
       "sh",
       "-c",
-      `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; docker rm -f ${CONTAINER_NAME} >/dev/null 2>&1`,
+      `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; docker rm -f ${containerId} >/dev/null 2>&1`,
     ],
     stdio: ["ignore", "ignore", "ignore"],
   }).unref();
@@ -208,12 +250,12 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
   container = {
     getConnectionUri: () => connectionUri,
     stop: async () => {
-      Bun.spawnSync({ cmd: ["docker", "rm", "-f", CONTAINER_NAME] });
+      Bun.spawnSync({ cmd: ["docker", "rm", "-f", containerId] });
     },
   };
 
   // Wait for PostgreSQL to be ready
-  await waitForPostgres(CONTAINER_NAME);
+  await waitForPostgres(containerId);
 
   return container;
 };

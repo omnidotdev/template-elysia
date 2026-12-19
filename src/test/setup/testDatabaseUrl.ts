@@ -40,11 +40,19 @@ const findFreePort = (): number => {
 
 /**
  * Label key on this repo's test containers. Its value is the owning test
- * process's pid, so the orphan cleanup removes only containers whose run has
- * exited, never a concurrent run's live database
+ * process's pid, and labels beside it (`.host`, `.pidns`, `.boot-id`) say
+ * where that pid lives (see containerOwner), so the orphan cleanup removes
+ * only containers whose run has verifiably exited, never a concurrent run's
+ * live database
  */
 export const CONTAINER_LABEL = `${slug}.test-db`;
-export const CONTAINER_NAME = `${slug}-test-postgres-${process.pid}`;
+/**
+ * Unique per run: a pid alone repeats across pid namespaces and machines
+ * sharing one Docker daemon, so a random suffix keeps one run's name from ever
+ * matching another's live database. Removal goes by the container ID that
+ * `docker run -d` prints, never by this name
+ */
+export const CONTAINER_NAME = `${slug}-test-postgres-${process.pid}-${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
 export const POSTGRES_USER = "test";
 export const POSTGRES_PASSWORD = "test";
 export const POSTGRES_DB = `${slug.replaceAll("-", "_")}_test`;
