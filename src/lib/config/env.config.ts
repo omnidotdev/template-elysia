@@ -33,7 +33,8 @@ export const AUTH_AUDIENCES = (env.AUTH_AUDIENCE ?? "")
   .filter(Boolean);
 /**
  * First-party OAuth client ids (comma list) whose opaque access tokens this
- * API accepts. Optional: unset accepts an opaque token from any client
+ * API accepts. Optional: unset, an opaque token from any client is accepted
+ * and logged in `log` mode and refused in `enforce` mode
  */
 export const AUTH_CLIENT_IDS = env.AUTH_CLIENT_IDS;
 /**
