@@ -216,6 +216,17 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
     );
   }
 
+  // The ID `docker run -d` printed names exactly this run's container, so
+  // teardown never touches another run's database
+  const containerId = startResult.stdout.toString().trim();
+  if (!/^[0-9a-f]{12,64}$/.test(containerId)) {
+    // The name is unique to this run, so removing by it is safe here
+    Bun.spawnSync({ cmd: ["docker", "rm", "-f", CONTAINER_NAME] });
+    throw new Error(
+      `Unexpected container ID from docker run: ${JSON.stringify(containerId)}`,
+    );
+  }
+
   // Reaper: remove the container once this process exits, however it exits.
   // `bun test` emits no `exit` event, and a hook that times out or a killed
   // run skips the preload's teardown
@@ -223,7 +234,7 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
     cmd: [
       "sh",
       "-c",
-      `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; docker rm -f ${CONTAINER_NAME} >/dev/null 2>&1`,
+      `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; docker rm -f ${containerId} >/dev/null 2>&1`,
     ],
     stdio: ["ignore", "ignore", "ignore"],
   }).unref();
@@ -235,12 +246,12 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
   container = {
     getConnectionUri: () => connectionUri,
     stop: async () => {
-      Bun.spawnSync({ cmd: ["docker", "rm", "-f", CONTAINER_NAME] });
+      Bun.spawnSync({ cmd: ["docker", "rm", "-f", containerId] });
     },
   };
 
   // Wait for PostgreSQL to be ready
-  await waitForPostgres(CONTAINER_NAME);
+  await waitForPostgres(containerId);
 
   return container;
 };
