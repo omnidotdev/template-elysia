@@ -233,7 +233,9 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
 
   // Reaper: remove the container once this process exits, however it exits.
   // `bun test` emits no `exit` event, and a hook that times out or a killed
-  // run skips the preload's teardown
+  // run skips the preload's teardown. Limits: Ctrl-C kills the whole process
+  // group, the reaper included, and a pid reused within its ~1s poll keeps it
+  // waiting on the new process
   Bun.spawn({
     cmd: [
       "sh",
