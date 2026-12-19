@@ -211,6 +211,10 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
   });
 
   if (startResult.exitCode !== 0) {
+    // A failed `docker run -d` can still leave the container behind (stuck in
+    // `created`, which the orphan cleanup never removes). The name is unique
+    // to this run, so removing by it is safe
+    Bun.spawnSync({ cmd: ["docker", "rm", "-f", CONTAINER_NAME] });
     throw new Error(
       `Failed to start PostgreSQL container: ${startResult.stderr.toString()}`,
     );
