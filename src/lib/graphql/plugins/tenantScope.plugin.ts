@@ -284,30 +284,6 @@ export const TenancyTagsPlugin = makeJSONPgSmartTagsPlugin({
 });
 
 /**
- * Turn off filtering by relations (`filter: { authoredPosts: { ... } }`). A
- * relation filter runs its own unscoped subquery, so from a row in the
- * caller's scope it could test rows outside it. This release of the connection
- * filter plugin ignores its `connectionFilterRelations` option, so the
- * behavior is removed here. Filters on a row's own columns are unaffected
- */
-export const NoRelationFiltersPlugin: GraphileConfig.Plugin = {
-  name: "NoRelationFiltersPlugin",
-  version: "1.0.0",
-  schema: {
-    entityBehavior: {
-      pgCodecRelation: {
-        // An override applies after every inferred behavior, including the
-        // `filterBy` the connection filter plugin adds to each relation
-        override: {
-          provides: ["NoRelationFiltersPlugin"],
-          callback: (behavior) => [behavior, "-filterBy"],
-        },
-      },
-    },
-  },
-};
-
-/**
  * Drop the Relay root `node(id)` lookup: it reads any row of any table by
  * global id, outside the per-field tenant scope
  */

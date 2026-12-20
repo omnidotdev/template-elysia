@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
+  assertNoUnlistedRelationFilters,
   assertSchemaSurface,
   findGeneratedCrudMutations,
   findTableReadFields,
@@ -141,21 +142,9 @@ describe("GraphQL schema surface", () => {
   });
 
   test("filters only reach a row's own columns", () => {
-    for (const type of Object.values(schema.getTypeMap())) {
-      if (!isInputObjectType(type) || !type.name.endsWith("Filter")) continue;
-
-      for (const field of Object.values(type.getFields())) {
-        const target = getNamedType(field.type).name;
-
-        // A relation filter names another table's filter type
-        if (["and", "or", "not"].includes(field.name)) continue;
-        expect(TENANT_TYPES.has(target.replace(/(ToMany)?Filter$/, ""))).toBe(
-          false,
-        );
-        expect(target).not.toMatch(/ToMany/);
-        expect(field.name).not.toMatch(/Exist$/);
-      }
-    }
+    // A relation filter runs an unscoped subquery into the related table, so
+    // none are whitelisted: every table here has its own visibility rule
+    assertNoUnlistedRelationFilters(schema, {});
   });
 });
 
