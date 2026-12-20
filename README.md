@@ -111,7 +111,11 @@ bun test:watch
 bun test:coverage
 ```
 
-Tests start a throwaway PostgreSQL container (Docker required) on a free port, labeled `<package name>.test-db` with the owning test process's pid. A run only removes its own repo's containers whose run has exited, so concurrent runs (other worktrees, other services) never remove each other's databases.
+Tests start a throwaway PostgreSQL container (Docker required), published on a loopback port Docker assigns and labeled `<package name>.test-db` with the owning test process's pid. A run only removes its own repo's containers whose run has exited, so concurrent runs (other worktrees, other services) never remove each other's databases. Each container also expires 6 hours after it starts: after that, any run of the same repo may remove it, so a container whose owner can never be confirmed gone does not linger.
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `TEST_CONTAINER_TTL_SECONDS` | No | Seconds before a test container expires. Default `21600` (6 hours), minimum `3600`. It must exceed your longest test suite, since an expired container is removed even while its run is still using it. An invalid or too-small value falls back to the default with a warning |
 
 ## License
 

@@ -51,10 +51,12 @@ export const EXPIRES_AT_LABEL_SUFFIX = "expires-at";
 export const DEFAULT_TEST_CONTAINER_TTL_SECONDS = 6 * 60 * 60;
 
 /**
- * The shortest TTL an override may set, so a typo cannot expire a live run's
- * database mid-suite
+ * The shortest TTL an override may set. Any run's sweep removes a container
+ * past its TTL, live or not, so a TTL shorter than the longest suite lets
+ * another run delete a live database mid-suite: an override must exceed the
+ * longest suite
  */
-export const MIN_TEST_CONTAINER_TTL_SECONDS = 10 * 60;
+export const MIN_TEST_CONTAINER_TTL_SECONDS = 60 * 60;
 
 /** Digits only, no sign, no leading zero: rejects "0x10", "1e3", " 5 ", "+7" */
 const POSITIVE_INTEGER = /^[1-9]\d*$/;
@@ -85,7 +87,7 @@ export const testContainerTtlSeconds = (
   const parsed = parsePositiveInteger(raw);
   if (parsed === null || parsed < MIN_TEST_CONTAINER_TTL_SECONDS) {
     warn(
-      `TEST_CONTAINER_TTL_SECONDS must be a whole number of seconds, at least ${MIN_TEST_CONTAINER_TTL_SECONDS}; using ${DEFAULT_TEST_CONTAINER_TTL_SECONDS}`,
+      `TEST_CONTAINER_TTL_SECONDS must be a whole number of seconds, at least ${MIN_TEST_CONTAINER_TTL_SECONDS} and longer than your longest test suite; using ${DEFAULT_TEST_CONTAINER_TTL_SECONDS}`,
     );
 
     return DEFAULT_TEST_CONTAINER_TTL_SECONDS;
@@ -94,13 +96,27 @@ export const testContainerTtlSeconds = (
   return parsed;
 };
 
+/**
+ * How long a docker command may run before it is killed, so a stalled daemon
+ * fails the run instead of hanging it. Generous: on a loaded machine even
+ * `docker rm -f` has taken tens of seconds
+ */
+export const DOCKER_TIMEOUT_MS = 60_000;
+
 /** Runs a docker command, returning its exit code and stdout */
 export type Docker = (args: string[]) => { exitCode: number; stdout: string };
 
+/** Runs docker, bounded by DOCKER_TIMEOUT_MS. A killed command fails (-1) */
 export const docker: Docker = (args) => {
-  const result = Bun.spawnSync({ cmd: ["docker", ...args] });
+  const result = Bun.spawnSync({
+    cmd: ["docker", ...args],
+    timeout: DOCKER_TIMEOUT_MS,
+  });
 
-  return { exitCode: result.exitCode, stdout: result.stdout.toString() };
+  return {
+    exitCode: result.exitCode ?? -1,
+    stdout: result.stdout.toString(),
+  };
 };
 
 /** The current time in Unix seconds */
