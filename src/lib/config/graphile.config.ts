@@ -1,11 +1,13 @@
 import { PgSimplifyInflectionPreset } from "@graphile/simplify-inflection";
-import { PrimaryKeyMutationsOnlyPlugin } from "@omnidotdev/providers/graphql";
+import {
+  NoRelationFiltersPlugin,
+  PrimaryKeyMutationsOnlyPlugin,
+} from "@omnidotdev/providers/graphql";
 import { makePgService } from "postgraphile/adaptors/pg";
 import { PostGraphileAmberPreset } from "postgraphile/presets/amber";
 import { PostGraphileConnectionFilterPreset } from "postgraphile-plugin-connection-filter";
 
 import TenantScopePlugin, {
-  NoRelationFiltersPlugin,
   RemoveQueryNodePlugin,
   TenancyTagsPlugin,
 } from "lib/graphql/plugins/tenantScope.plugin";
