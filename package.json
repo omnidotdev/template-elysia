@@ -5,7 +5,7 @@
   "main": "build/server.js",
   "module": "build/server.js",
   "type": "module",
-  "packageManager": "bun@1.4.4",
+  "packageManager": "bun@1.4.5",
   "scripts": {
     "release": "changeset publish",
     "dev": "NODE_ENV=development GRAPHILE_ENV=development bun run --watch src/server.ts",
