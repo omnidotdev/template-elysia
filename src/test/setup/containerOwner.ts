@@ -119,6 +119,33 @@ export const docker: Docker = (args) => {
   };
 };
 
+/** What a finished docker command reported, as Bun.spawnSync returns it */
+export interface DockerResult {
+  exitCode: number | null;
+  exitedDueToTimeout?: boolean;
+  stdout: { toString: () => string };
+  stderr: { toString: () => string };
+}
+
+/**
+ * Why a docker command failed, for an error message: that it was killed after
+ * `timeoutMs`, else its stderr, else what it printed, else its exit code
+ */
+export const describeDockerFailure = (
+  result: DockerResult,
+  timeoutMs: number,
+): string => {
+  if (result.exitedDueToTimeout) return `timed out after ${timeoutMs}ms`;
+
+  const stderr = result.stderr.toString().trim();
+  if (stderr) return stderr;
+
+  const stdout = result.stdout.toString().trim();
+  if (stdout) return `unexpected output ${JSON.stringify(stdout)}`;
+
+  return `exit code ${result.exitCode ?? "none"}`;
+};
+
 /** The current time in Unix seconds */
 export const nowInSeconds = (): number => Math.floor(Date.now() / 1000);
 

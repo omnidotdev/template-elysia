@@ -18,6 +18,7 @@ import packageJson from "../../../package.json";
 import {
   DOCKER_TIMEOUT_MS,
   currentOwner,
+  describeDockerFailure,
   ownerLabels,
   startReaper,
 } from "./containerOwner";
@@ -106,7 +107,7 @@ const startContainer = (): string => {
     // it expires). The name is unique to this run, so removing by it is safe
     removeContainer(CONTAINER_NAME);
     throw new Error(
-      `Failed to start PostgreSQL container: ${result.stderr.toString() || JSON.stringify(containerId)}`,
+      `Failed to start PostgreSQL container: docker run ${describeDockerFailure(result, DOCKER_RUN_TIMEOUT_MS)}`,
     );
   }
 

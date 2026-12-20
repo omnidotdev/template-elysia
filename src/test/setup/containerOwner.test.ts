@@ -4,6 +4,7 @@ import {
   DEFAULT_TEST_CONTAINER_TTL_SECONDS,
   MIN_TEST_CONTAINER_TTL_SECONDS,
   currentOwner,
+  describeDockerFailure,
   isOrphanedContainer,
   ownerLabels,
   startReaper,
@@ -336,5 +337,52 @@ describe("startReaper", () => {
       expect(() => startReaper(ID, pid, spawn)).toThrow();
     }
     expect(spawned).toEqual([]);
+  });
+});
+
+describe("describeDockerFailure", () => {
+  const result = (fields: {
+    exitCode?: number | null;
+    exitedDueToTimeout?: boolean;
+    stdout?: string;
+    stderr?: string;
+  }) => ({
+    exitCode: fields.exitCode === undefined ? 1 : fields.exitCode,
+    exitedDueToTimeout: fields.exitedDueToTimeout,
+    stdout: fields.stdout ?? "",
+    stderr: fields.stderr ?? "",
+  });
+
+  it("says a killed command timed out, and after how long", () => {
+    expect(
+      describeDockerFailure(
+        result({ exitCode: null, exitedDueToTimeout: true }),
+        300_000,
+      ),
+    ).toBe("timed out after 300000ms");
+  });
+
+  it("reads the timeout from a real spawn Bun killed", () => {
+    const killed = Bun.spawnSync({ cmd: ["sleep", "5"], timeout: 50 });
+
+    expect(describeDockerFailure(killed, 50)).toBe("timed out after 50ms");
+  });
+
+  it("otherwise reports stderr, then stdout, then the exit code", () => {
+    expect(
+      describeDockerFailure(
+        result({ stderr: "docker: Error response from daemon\n" }),
+        1,
+      ),
+    ).toBe("docker: Error response from daemon");
+    expect(
+      describeDockerFailure(result({ exitCode: 0, stdout: "abc\n" }), 1),
+    ).toBe('unexpected output "abc"');
+    expect(describeDockerFailure(result({ exitCode: 125 }), 1)).toBe(
+      "exit code 125",
+    );
+    expect(describeDockerFailure(result({ exitCode: null }), 1)).toBe(
+      "exit code none",
+    );
   });
 });
