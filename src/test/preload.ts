@@ -8,6 +8,7 @@ import "./setup/testEnv";
 
 import { afterAll } from "bun:test";
 
+import { DOCKER_TIMEOUT_MS } from "./setup/containerOwner";
 import { createTestDatabase } from "./setup/createTestDatabase";
 import { mswServer } from "./setup/mswServer";
 import {
@@ -58,8 +59,9 @@ const cleanup = async () => {
  * startPostgresContainer)
  */
 // Removing the container can outlast the default 5 second hook timeout on a
-// loaded machine
-afterAll(cleanup, { timeout: 30_000 });
+// loaded machine, so allow the full `docker rm` timeout plus the bounded
+// database cleanup, with room to spare
+afterAll(cleanup, { timeout: DOCKER_TIMEOUT_MS + 30_000 });
 process.on("SIGINT", async () => {
   await cleanup();
   process.exit(130);
