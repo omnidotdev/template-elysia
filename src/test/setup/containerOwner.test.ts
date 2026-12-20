@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import {
+  TEST_CONTAINER_TTL_SECONDS,
   currentOwner,
   isOrphanedContainer,
   ownerLabels,
@@ -28,6 +29,7 @@ const listed = (
     host: full.host,
     pidNamespace: full.pidNamespace ?? "",
     bootId: full.bootId ?? "",
+    expiresAt: "",
   };
 };
 
@@ -39,19 +41,35 @@ const pidOnly = (state: string): ListedContainer => ({
   host: "",
   pidNamespace: "",
   bootId: "",
+  expiresAt: "",
 });
 
 const dead = () => false;
 const alive = () => true;
 
+/** Unix seconds standing in for now */
+const NOW = 1_800_000_000;
+
 describe("ownerLabels", () => {
   it("keeps the pid as the bare label value, with its context beside it", () => {
-    expect(ownerLabels("example-api.test-db", self)).toEqual({
+    expect(ownerLabels("example-api.test-db", self, NOW)).toEqual({
       "example-api.test-db": "1000",
       "example-api.test-db.host": "host-a",
       "example-api.test-db.pidns": "pid:[4026531836]",
       "example-api.test-db.boot-id": "boot-1",
+      "example-api.test-db.expires-at": String(
+        NOW + TEST_CONTAINER_TTL_SECONDS,
+      ),
     });
+  });
+
+  it("expires hours after the start, far beyond any suite", () => {
+    const labels = ownerLabels("example-api.test-db", self);
+    const expiresAt = Number(labels["example-api.test-db.expires-at"]);
+    const now = Math.floor(Date.now() / 1000);
+
+    expect(expiresAt - now).toBeGreaterThan(60 * 60);
+    expect(expiresAt - now).toBeLessThanOrEqual(TEST_CONTAINER_TTL_SECONDS);
   });
 
   it("describes this process", () => {
@@ -124,5 +142,58 @@ describe("isOrphanedContainer", () => {
 
   it("keeps a running container with only the older pid label", () => {
     expect(isOrphanedContainer(pidOnly("running"), self, dead)).toBe(false);
+  });
+});
+
+describe("isOrphanedContainer expiry", () => {
+  const expiring = (
+    state: string,
+    expiresAt: string,
+    owner: Partial<ContainerOwner> = {},
+  ): ListedContainer => ({ ...listed(state, owner), expiresAt });
+
+  it("removes a container past its expires-at, whoever owns it", () => {
+    for (const state of ["running", "created", "paused"]) {
+      expect(
+        isOrphanedContainer(
+          expiring(state, String(NOW), { host: "host-b" }),
+          self,
+          alive,
+          NOW,
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it("keeps a live run's container before its expires-at", () => {
+    expect(
+      isOrphanedContainer(
+        expiring("running", String(NOW + 1)),
+        self,
+        alive,
+        NOW,
+      ),
+    ).toBe(false);
+    expect(
+      isOrphanedContainer(
+        expiring("running", String(NOW + 1), { host: "host-b" }),
+        self,
+        dead,
+        NOW,
+      ),
+    ).toBe(false);
+  });
+
+  it("ignores an expires-at that is not a positive whole number", () => {
+    for (const expiresAt of ["", "soon", "0", "-5", "1.5"]) {
+      expect(
+        isOrphanedContainer(
+          expiring("running", expiresAt, { host: "host-b" }),
+          self,
+          dead,
+          NOW,
+        ),
+      ).toBe(false);
+    }
   });
 });

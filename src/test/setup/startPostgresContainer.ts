@@ -3,10 +3,9 @@
 // The issue is marked resolved but still hangs with Bun as of testcontainers v11.11.0
 
 import {
-  OWNER_LABEL_SUFFIXES,
   currentOwner,
-  isOrphanedContainer,
   ownerLabels,
+  sweepOrphanedContainers,
 } from "./containerOwner";
 import {
   CONTAINER_LABEL,
@@ -17,6 +16,8 @@ import {
   POSTGRES_USER,
   TEST_DATABASE_URL,
 } from "./testDatabaseUrl";
+
+import type { SweepDeps } from "./containerOwner";
 
 const POSTGRES_IMAGE = "postgres:16-alpine";
 
@@ -99,81 +100,60 @@ const waitForPostgres = async (
   throw new Error(`PostgreSQL not ready after ${timeoutMs}ms`);
 };
 
-/** Whether a process with this pid is still running */
-const isProcessAlive = (pid: number): boolean => {
+/**
+ * Clean up this repo's test containers left behind by runs that have exited.
+ * Only containers that have exited or died, ones past their expires-at label,
+ * and running ones whose owner is verifiably gone (started on this host, in
+ * this pid namespace, since this boot, by a pid no longer running), are
+ * removed, so concurrent runs keep their databases even when they share the
+ * Docker daemon from another machine or pid namespace (see containerOwner)
+ */
+export const cleanupOrphanedContainers = async (
+  deps: SweepDeps = {},
+): Promise<string[]> => {
   try {
-    process.kill(pid, 0);
+    const removed = sweepOrphanedContainers(CONTAINER_LABEL, deps);
 
-    return true;
-  } catch (error) {
-    // EPERM: the process exists but belongs to another user
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    if (removed.length > 0) {
+      console.log(`[preload] Removed ${removed.length} orphaned container(s)`);
+    }
+
+    return removed;
+  } catch {
+    // Ignore errors - cleanup is best-effort
+    return [];
   }
 };
 
+/** Starts a process, as Bun.spawn does */
+export type Spawn = (options: {
+  cmd: string[];
+  stdio: ["ignore", "ignore", "ignore"];
+  detached: boolean;
+}) => { unref: () => void };
+
 /**
- * Clean up this repo's test containers left behind by runs that have exited.
- * Only containers that have exited or died, and running ones whose owner is
- * verifiably gone (started on this host, in this pid namespace, since this
- * boot, by a pid no longer running), are removed, so concurrent runs keep
- * their databases even when they share the Docker daemon from another machine
- * or pid namespace (see containerOwner)
+ * Start a reaper that removes the container once the owner process exits,
+ * however it exits. `bun test` emits no `exit` event, and a hook that times
+ * out or a killed run skips the preload's teardown. The reaper runs in its
+ * own process group, so the Ctrl-C that stops the run does not stop it too.
+ * Limits: a reaper killed directly, or a pid reused within its ~1s poll, leaves
+ * the container to the orphan sweep and its expires-at label
  */
-export const cleanupOrphanedContainers = async (): Promise<void> => {
-  try {
-    const result = Bun.spawnSync({
-      cmd: [
-        "docker",
-        "ps",
-        "-a",
-        "--filter",
-        `label=${CONTAINER_LABEL}`,
-        "--format",
-        [
-          "{{.ID}}",
-          "{{.State}}",
-          `{{.Label "${CONTAINER_LABEL}"}}`,
-          ...Object.values(OWNER_LABEL_SUFFIXES).map(
-            (suffix) => `{{.Label "${CONTAINER_LABEL}.${suffix}"}}`,
-          ),
-        ].join("\t"),
-      ],
-    });
-
-    const self = currentOwner();
-    const orphanIds = result.stdout
-      .toString()
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => {
-        const [
-          id = "",
-          state = "",
-          pid = "",
-          host = "",
-          pidNamespace = "",
-          bootId = "",
-        ] = line.split("\t");
-        return { id, state, pid, host, pidNamespace, bootId };
-      })
-      .filter(
-        (container) =>
-          container.id && isOrphanedContainer(container, self, isProcessAlive),
-      )
-      .map((container) => container.id);
-
-    if (orphanIds.length > 0) {
-      console.log(
-        `[preload] Removing ${orphanIds.length} orphaned container(s)...`,
-      );
-      Bun.spawnSync({
-        cmd: ["docker", "rm", "-f", ...orphanIds],
-      });
-    }
-  } catch {
-    // Ignore errors - cleanup is best-effort
-  }
+export const startReaper = (
+  containerId: string,
+  ownerPid: number = process.pid,
+  spawn: Spawn = Bun.spawn,
+): void => {
+  spawn({
+    cmd: [
+      "sh",
+      "-c",
+      `while kill -0 ${ownerPid} 2>/dev/null; do sleep 1; done; docker rm -f ${containerId} >/dev/null 2>&1`,
+    ],
+    stdio: ["ignore", "ignore", "ignore"],
+    detached: true,
+  }).unref();
 };
 
 /**
@@ -231,19 +211,8 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
     );
   }
 
-  // Reaper: remove the container once this process exits, however it exits.
-  // `bun test` emits no `exit` event, and a hook that times out or a killed
-  // run skips the preload's teardown. Limits: Ctrl-C kills the whole process
-  // group, the reaper included, and a pid reused within its ~1s poll keeps it
-  // waiting on the new process
-  Bun.spawn({
-    cmd: [
-      "sh",
-      "-c",
-      `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; docker rm -f ${containerId} >/dev/null 2>&1`,
-    ],
-    stdio: ["ignore", "ignore", "ignore"],
-  }).unref();
+  // Reaper: remove the container once this process exits, however it exits
+  startReaper(containerId);
 
   const connectionUri = TEST_DATABASE_URL;
 
