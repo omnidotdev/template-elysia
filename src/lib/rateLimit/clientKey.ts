@@ -1,4 +1,5 @@
 import { clientIpKey } from "@omnidotdev/providers";
+import { rateLimit } from "elysia-rate-limit";
 
 /**
  * Proxies in front of the API that write `x-forwarded-for`: every public host
@@ -16,10 +17,9 @@ interface SocketSource {
 /**
  * A rate limiter's bucket key: the client address from the proxy's
  * `x-forwarded-for`, at the configured hop count. The socket peer is the
- * ingress, so keying on it would put every caller in one shared bucket, and
- * other client-address headers are not read because the deployment does not
- * guarantee them. With no forwarded header (an in-cluster call), the socket
- * address is the caller.
+ * ingress, so keying on it would put every caller in one shared bucket. Only
+ * `x-forwarded-for` is read, the header the providers helper keys on. With no
+ * forwarded header (an in-cluster call), the socket address is the caller.
  * @param request - The request.
  * @param server - The server, for the socket address fallback.
  * @param trustedProxyHops - Proxies in front of the API that append to
@@ -35,4 +35,13 @@ export const rateLimitKey = (
     headers: request.headers,
     socketIp: server?.requestIP(request)?.address,
     trustedProxyHops,
+  });
+
+/** The global rate limiter: 100 requests a minute for each client */
+export const globalRateLimit = () =>
+  rateLimit({
+    max: 100,
+    duration: 60_000,
+    // the client the proxy recorded, never the ingress itself
+    generator: (request, server) => rateLimitKey(request, server),
   });
