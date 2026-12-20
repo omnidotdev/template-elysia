@@ -2,17 +2,17 @@
 // @see https://github.com/testcontainers/testcontainers-node/issues/807
 // The issue is marked resolved but still hangs with Bun as of testcontainers v11.11.0
 
+import { DOCKER_TIMEOUT_MS, sweepOrphanedContainers } from "./containerOwner";
 import {
-  currentOwner,
-  ownerLabels,
-  startReaper,
-  sweepOrphanedContainers,
-} from "./containerOwner";
+  POSTGRES_CONTAINER_PORT,
+  assertContainerRunning,
+  isContainerRunning,
+  readPublishedPort,
+} from "./containerPort";
 import {
+  CONTAINER_ID,
   CONTAINER_LABEL,
-  CONTAINER_NAME,
   POSTGRES_DB,
-  POSTGRES_PASSWORD,
   POSTGRES_PORT,
   POSTGRES_USER,
   TEST_DATABASE_URL,
@@ -20,38 +20,57 @@ import {
 
 import type { SweepDeps } from "./containerOwner";
 
-const POSTGRES_IMAGE = "postgres:16-alpine";
-
 interface PostgresContainer {
   getConnectionUri: () => string;
   stop: () => Promise<void>;
 }
 
-let container: PostgresContainer | null = null;
+/**
+ * This run's container, started by testDatabaseUrl at load time and tracked
+ * from the start, so a setup that fails before the wait still tears it down.
+ * The ID names exactly this run's container, so teardown never touches
+ * another run's database
+ */
+let container: PostgresContainer | null = {
+  getConnectionUri: () => TEST_DATABASE_URL,
+  stop: async () => {
+    Bun.spawnSync({
+      cmd: ["docker", "rm", "-f", CONTAINER_ID],
+      timeout: DOCKER_TIMEOUT_MS,
+    });
+  },
+};
+
+/** How long one readiness probe may take before it counts as failed */
+const READINESS_PROBE_TIMEOUT_MS = 10_000;
 
 /**
  * Wait for PostgreSQL to be ready to accept connections.
- * Uses pg_isready first, then verifies with an actual query. Both go over TCP:
- * the image's entrypoint first runs a socket-only server to initialize the
- * database, then restarts it, so a socket check can pass before the server
- * the tests connect to is up
+ * Uses pg_isready first, then verifies with an actual query. Both run inside
+ * this run's container, by ID, and go over TCP: the image's entrypoint first
+ * runs a socket-only server to initialize the database, then restarts it, so
+ * a socket check can pass before the server the tests connect to is up. A
+ * container that exits fails the wait at once instead of timing out: every
+ * failed probe checks the container is still running, outside any try, so
+ * that failure always propagates
  */
 const waitForPostgres = async (
-  containerName: string,
+  containerId: string,
   // initdb alone can take tens of seconds on a loaded machine (several suites
   // starting containers at once), so allow well beyond a quiet start
   timeoutMs = 120_000,
 ): Promise<void> => {
   const startTime = Date.now();
 
-  // Wait for pg_isready
-  while (Date.now() - startTime < timeoutMs) {
-    const result = Bun.spawnSync({
+  // Each probe is bounded, so a stalled `docker exec` counts as a failed
+  // probe instead of outliving the deadline
+  const check = (cmd: string[]): boolean =>
+    Bun.spawnSync({
       cmd: [
         "docker",
         "exec",
-        containerName,
-        "pg_isready",
+        containerId,
+        ...cmd,
         "-h",
         "127.0.0.1",
         "-U",
@@ -59,46 +78,22 @@ const waitForPostgres = async (
         "-d",
         POSTGRES_DB,
         "-p",
-        POSTGRES_PORT,
+        String(POSTGRES_CONTAINER_PORT),
       ],
-    });
+      timeout: READINESS_PROBE_TIMEOUT_MS,
+    }).exitCode === 0;
 
-    if (result.exitCode === 0) {
-      break;
+  // Wait for pg_isready, then verify with an actual query
+  for (const cmd of [["pg_isready"], ["psql", "-c", "SELECT 1"]]) {
+    while (!check(cmd)) {
+      assertContainerRunning(containerId);
+      if (Date.now() - startTime >= timeoutMs) {
+        throw new Error(`PostgreSQL not ready after ${timeoutMs}ms`);
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
-
-    await new Promise((resolve) => setTimeout(resolve, 100));
   }
-
-  // Verify with actual query to ensure database is ready
-  while (Date.now() - startTime < timeoutMs) {
-    const result = Bun.spawnSync({
-      cmd: [
-        "docker",
-        "exec",
-        containerName,
-        "psql",
-        "-h",
-        "127.0.0.1",
-        "-U",
-        POSTGRES_USER,
-        "-d",
-        POSTGRES_DB,
-        "-p",
-        POSTGRES_PORT,
-        "-c",
-        "SELECT 1",
-      ],
-    });
-
-    if (result.exitCode === 0) {
-      return;
-    }
-
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-
-  throw new Error(`PostgreSQL not ready after ${timeoutMs}ms`);
 };
 
 /**
@@ -128,76 +123,24 @@ export const cleanupOrphanedContainers = async (
 };
 
 /**
- * Start a PostgreSQL container for testing using Docker directly.
- * Uses host networking to avoid Docker port mapping issues.
+ * Wait for this run's PostgreSQL container to be ready. testDatabaseUrl
+ * started it at load time, so `DATABASE_URL` could name its Docker-assigned
+ * port before anything froze it; this only waits for it and checks it is
+ * still this run's container, on the port Docker reported for it
  */
 export const startPostgresContainer = async (): Promise<PostgresContainer> => {
-  // Start the container with host networking
-  const startResult = Bun.spawnSync({
-    cmd: [
-      "docker",
-      "run",
-      "-d",
-      "--name",
-      CONTAINER_NAME,
-      ...Object.entries(ownerLabels(CONTAINER_LABEL, currentOwner())).flatMap(
-        ([key, value]) => ["--label", `${key}=${value}`],
-      ),
-      "--network",
-      "host",
-      "-e",
-      `POSTGRES_USER=${POSTGRES_USER}`,
-      "-e",
-      `POSTGRES_PASSWORD=${POSTGRES_PASSWORD}`,
-      "-e",
-      `POSTGRES_DB=${POSTGRES_DB}`,
-      "-e",
-      "POSTGRES_HOST_AUTH_METHOD=trust",
-      "-e",
-      `PGPORT=${POSTGRES_PORT}`,
-      POSTGRES_IMAGE,
-      "-c",
-      `port=${POSTGRES_PORT}`,
-    ],
-  });
-
-  if (startResult.exitCode !== 0) {
-    // A failed `docker run -d` can still leave the container behind (stuck in
-    // `created`, which the orphan cleanup never removes). The name is unique
-    // to this run, so removing by it is safe
-    Bun.spawnSync({ cmd: ["docker", "rm", "-f", CONTAINER_NAME] });
-    throw new Error(
-      `Failed to start PostgreSQL container: ${startResult.stderr.toString()}`,
-    );
+  if (!container) {
+    throw new Error("The test database container was already stopped");
   }
 
-  // The ID `docker run -d` printed names exactly this run's container, so
-  // teardown never touches another run's database
-  const containerId = startResult.stdout.toString().trim();
-  if (!/^[0-9a-f]{64}$/.test(containerId)) {
-    // The name is unique to this run, so removing by it is safe here
-    Bun.spawnSync({ cmd: ["docker", "rm", "-f", CONTAINER_NAME] });
-    throw new Error(
-      `Unexpected container ID from docker run: ${JSON.stringify(containerId)}`,
-    );
+  await waitForPostgres(CONTAINER_ID);
+
+  if (
+    !isContainerRunning(CONTAINER_ID) ||
+    String(readPublishedPort(CONTAINER_ID)) !== POSTGRES_PORT
+  ) {
+    throw new Error(`Test database container ${CONTAINER_ID} did not stay up`);
   }
-
-  // Reaper: remove the container once this process exits, however it exits
-  startReaper(containerId);
-
-  const connectionUri = TEST_DATABASE_URL;
-
-  // Tracked before the wait, so a start that never becomes ready is still
-  // torn down
-  container = {
-    getConnectionUri: () => connectionUri,
-    stop: async () => {
-      Bun.spawnSync({ cmd: ["docker", "rm", "-f", containerId] });
-    },
-  };
-
-  // Wait for PostgreSQL to be ready
-  await waitForPostgres(containerId);
 
   return container;
 };
