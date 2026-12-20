@@ -5,6 +5,7 @@
 import {
   currentOwner,
   ownerLabels,
+  startReaper,
   sweepOrphanedContainers,
 } from "./containerOwner";
 import {
@@ -106,7 +107,8 @@ const waitForPostgres = async (
  * and running ones whose owner is verifiably gone (started on this host, in
  * this pid namespace, since this boot, by a pid no longer running), are
  * removed, so concurrent runs keep their databases even when they share the
- * Docker daemon from another machine or pid namespace (see containerOwner)
+ * Docker daemon from another machine or pid namespace (see containerOwner).
+ * Returns the IDs `docker rm` reported removing
  */
 export const cleanupOrphanedContainers = async (
   deps: SweepDeps = {},
@@ -123,37 +125,6 @@ export const cleanupOrphanedContainers = async (
     // Ignore errors - cleanup is best-effort
     return [];
   }
-};
-
-/** Starts a process, as Bun.spawn does */
-export type Spawn = (options: {
-  cmd: string[];
-  stdio: ["ignore", "ignore", "ignore"];
-  detached: boolean;
-}) => { unref: () => void };
-
-/**
- * Start a reaper that removes the container once the owner process exits,
- * however it exits. `bun test` emits no `exit` event, and a hook that times
- * out or a killed run skips the preload's teardown. The reaper runs in its
- * own process group, so the Ctrl-C that stops the run does not stop it too.
- * Limits: a reaper killed directly, or a pid reused within its ~1s poll, leaves
- * the container to the orphan sweep and its expires-at label
- */
-export const startReaper = (
-  containerId: string,
-  ownerPid: number = process.pid,
-  spawn: Spawn = Bun.spawn,
-): void => {
-  spawn({
-    cmd: [
-      "sh",
-      "-c",
-      `while kill -0 ${ownerPid} 2>/dev/null; do sleep 1; done; docker rm -f ${containerId} >/dev/null 2>&1`,
-    ],
-    stdio: ["ignore", "ignore", "ignore"],
-    detached: true,
-  }).unref();
 };
 
 /**
@@ -203,7 +174,7 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
   // The ID `docker run -d` printed names exactly this run's container, so
   // teardown never touches another run's database
   const containerId = startResult.stdout.toString().trim();
-  if (!/^[0-9a-f]{12,64}$/.test(containerId)) {
+  if (!/^[0-9a-f]{64}$/.test(containerId)) {
     // The name is unique to this run, so removing by it is safe here
     Bun.spawnSync({ cmd: ["docker", "rm", "-f", CONTAINER_NAME] });
     throw new Error(

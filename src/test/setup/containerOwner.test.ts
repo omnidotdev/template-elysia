@@ -1,13 +1,16 @@
 import { describe, expect, it } from "bun:test";
 
 import {
-  TEST_CONTAINER_TTL_SECONDS,
+  DEFAULT_TEST_CONTAINER_TTL_SECONDS,
+  MIN_TEST_CONTAINER_TTL_SECONDS,
   currentOwner,
   isOrphanedContainer,
   ownerLabels,
+  startReaper,
+  testContainerTtlSeconds,
 } from "./containerOwner";
 
-import type { ContainerOwner, ListedContainer } from "./containerOwner";
+import type { ContainerOwner, ListedContainer, Spawn } from "./containerOwner";
 
 const self: ContainerOwner = {
   pid: 1000,
@@ -52,14 +55,12 @@ const NOW = 1_800_000_000;
 
 describe("ownerLabels", () => {
   it("keeps the pid as the bare label value, with its context beside it", () => {
-    expect(ownerLabels("example-api.test-db", self, NOW)).toEqual({
+    expect(ownerLabels("example-api.test-db", self, NOW, 3600)).toEqual({
       "example-api.test-db": "1000",
       "example-api.test-db.host": "host-a",
       "example-api.test-db.pidns": "pid:[4026531836]",
       "example-api.test-db.boot-id": "boot-1",
-      "example-api.test-db.expires-at": String(
-        NOW + TEST_CONTAINER_TTL_SECONDS,
-      ),
+      "example-api.test-db.expires-at": String(NOW + 3600),
     });
   });
 
@@ -69,7 +70,7 @@ describe("ownerLabels", () => {
     const now = Math.floor(Date.now() / 1000);
 
     expect(expiresAt - now).toBeGreaterThan(60 * 60);
-    expect(expiresAt - now).toBeLessThanOrEqual(TEST_CONTAINER_TTL_SECONDS);
+    expect(expiresAt - now).toBeLessThanOrEqual(testContainerTtlSeconds());
   });
 
   it("describes this process", () => {
@@ -184,8 +185,21 @@ describe("isOrphanedContainer expiry", () => {
     ).toBe(false);
   });
 
-  it("ignores an expires-at that is not a positive whole number", () => {
-    for (const expiresAt of ["", "soon", "0", "-5", "1.5"]) {
+  it("ignores an expires-at that is not strictly written digits", () => {
+    for (const expiresAt of [
+      "",
+      "soon",
+      "0",
+      "-5",
+      "1.5",
+      "0x10",
+      "1e3",
+      " 5 ",
+      "+7",
+      "0b1",
+      "007",
+      "99999999999999999999",
+    ]) {
       expect(
         isOrphanedContainer(
           expiring("running", expiresAt, { host: "host-b" }),
@@ -195,5 +209,132 @@ describe("isOrphanedContainer expiry", () => {
         ),
       ).toBe(false);
     }
+  });
+});
+
+describe("testContainerTtlSeconds", () => {
+  const warnings: string[] = [];
+  const warn = (message: string) => {
+    warnings.push(message);
+  };
+
+  it("defaults to six hours when unset or empty", () => {
+    warnings.length = 0;
+    expect(testContainerTtlSeconds({}, warn)).toBe(
+      DEFAULT_TEST_CONTAINER_TTL_SECONDS,
+    );
+    expect(
+      testContainerTtlSeconds({ TEST_CONTAINER_TTL_SECONDS: "" }, warn),
+    ).toBe(DEFAULT_TEST_CONTAINER_TTL_SECONDS);
+    expect(DEFAULT_TEST_CONTAINER_TTL_SECONDS).toBe(6 * 60 * 60);
+    expect(warnings).toEqual([]);
+  });
+
+  it("takes a strictly written override at or above the minimum", () => {
+    warnings.length = 0;
+    expect(
+      testContainerTtlSeconds(
+        { TEST_CONTAINER_TTL_SECONDS: String(MIN_TEST_CONTAINER_TTL_SECONDS) },
+        warn,
+      ),
+    ).toBe(MIN_TEST_CONTAINER_TTL_SECONDS);
+    expect(
+      testContainerTtlSeconds({ TEST_CONTAINER_TTL_SECONDS: "86400" }, warn),
+    ).toBe(86400);
+    expect(warnings).toEqual([]);
+  });
+
+  it("falls back to the default, with a warning, on an unusable override", () => {
+    for (const value of [
+      String(MIN_TEST_CONTAINER_TTL_SECONDS - 1),
+      "0",
+      "-600",
+      "600.5",
+      "0x10",
+      "1e3",
+      " 900 ",
+      "+900",
+      "0b1",
+      "6h",
+    ]) {
+      warnings.length = 0;
+      expect(
+        testContainerTtlSeconds({ TEST_CONTAINER_TTL_SECONDS: value }, warn),
+      ).toBe(DEFAULT_TEST_CONTAINER_TTL_SECONDS);
+      expect(warnings).toHaveLength(1);
+    }
+  });
+});
+
+describe("startReaper", () => {
+  const ID = "a".repeat(64);
+
+  const recordingSpawn = () => {
+    const spawned: Parameters<Spawn>[0][] = [];
+    let unrefs = 0;
+    const spawn: Spawn = (options) => {
+      spawned.push(options);
+      return {
+        unref: () => {
+          unrefs += 1;
+        },
+      };
+    };
+
+    return { spawn, spawned, unrefs: () => unrefs };
+  };
+
+  it("watches the owner pid from its own process group", () => {
+    const { spawn, spawned, unrefs } = recordingSpawn();
+
+    startReaper(ID, 4242, spawn);
+
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]?.detached).toBe(true);
+    expect(unrefs()).toBe(1);
+  });
+
+  it("passes the pid and ID as arguments, never as script text", () => {
+    const { spawn, spawned } = recordingSpawn();
+
+    startReaper(ID, 4242, spawn);
+
+    expect(spawned[0]?.cmd).toEqual([
+      "sh",
+      "-c",
+      'while kill -0 "$1" 2>/dev/null; do sleep 1; done; docker rm -f "$2" >/dev/null 2>&1',
+      "sh",
+      "4242",
+      ID,
+    ]);
+    expect(spawned[0]?.cmd[2]).not.toContain("4242");
+    expect(spawned[0]?.cmd[2]).not.toContain(ID);
+  });
+
+  it("refuses anything but a full container ID", () => {
+    const { spawn, spawned } = recordingSpawn();
+
+    for (const id of [
+      "",
+      "a".repeat(12),
+      "a".repeat(63),
+      "a".repeat(65),
+      "A".repeat(64),
+      `${"a".repeat(63)};`,
+      `$(rm -rf ~)${"a".repeat(53)}`,
+      "my-container-name",
+    ]) {
+      expect(() => startReaper(id, 4242, spawn)).toThrow();
+    }
+    expect(spawned).toEqual([]);
+  });
+
+  it("refuses anything but a positive owner pid", () => {
+    const { spawn, spawned } = recordingSpawn();
+
+    for (const pid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => startReaper(ID, pid, spawn)).toThrow();
+    }
+    expect(spawned).toEqual([]);
   });
 });

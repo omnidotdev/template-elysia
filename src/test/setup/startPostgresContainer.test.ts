@@ -1,19 +1,16 @@
 import { describe, expect, it } from "bun:test";
 
 import {
+  DEFAULT_TEST_CONTAINER_TTL_SECONDS,
   EXPIRES_AT_LABEL_SUFFIX,
   OWNER_LABEL_SUFFIXES,
   listFormat,
   ownerLabels,
 } from "./containerOwner";
-import {
-  cleanupOrphanedContainers,
-  startReaper,
-} from "./startPostgresContainer";
+import { cleanupOrphanedContainers } from "./startPostgresContainer";
 import { CONTAINER_LABEL } from "./testDatabaseUrl";
 
 import type { ContainerOwner, Docker } from "./containerOwner";
-import type { Spawn } from "./startPostgresContainer";
 
 /** Unix seconds standing in for now */
 const NOW = 1_800_000_000;
@@ -41,14 +38,25 @@ const labelsFor = (
   owner: Partial<ContainerOwner>,
   startedAt = NOW - 60,
 ): Record<string, string> =>
-  ownerLabels(CONTAINER_LABEL, { ...self, ...owner }, startedAt);
+  ownerLabels(
+    CONTAINER_LABEL,
+    { ...self, ...owner },
+    startedAt,
+    DEFAULT_TEST_CONTAINER_TTL_SECONDS,
+  );
 
 /**
  * A stand-in docker CLI: `ps` renders the requested --format template for
  * each container carrying the filtered label, as the real daemon does, and
- * `rm` calls are recorded whole
+ * `rm` calls are recorded whole and print each ID removed, as the real CLI
+ * does
  */
-const fakeDocker = (containers: FakeContainer[], extraRows: string[] = []) => {
+const fakeDocker = (
+  containers: FakeContainer[],
+  extraRows: string[] = [],
+  // IDs the daemon refuses to remove: `docker rm` leaves them out of stdout
+  refused: string[] = [],
+) => {
   const removed: string[][] = [];
   const calls: string[][] = [];
 
@@ -77,7 +85,11 @@ const fakeDocker = (containers: FakeContainer[], extraRows: string[] = []) => {
 
     if (args[0] === "rm") {
       removed.push(args);
-      return { exitCode: 0, stdout: "" };
+      const ids = args.slice(2).filter((id) => !refused.includes(id));
+      return {
+        exitCode: ids.length === args.length - 2 ? 0 : 1,
+        stdout: ids.map((id) => `${id}\n`).join(""),
+      };
     }
 
     return { exitCode: 1, stdout: "" };
@@ -181,18 +193,45 @@ describe("cleanupOrphanedContainers", () => {
       {
         id: id(1),
         state: "running",
-        labels: labelsFor({ pid: 2000 }, NOW - 6 * 60 * 60),
+        labels: labelsFor(
+          { pid: 2000 },
+          NOW - DEFAULT_TEST_CONTAINER_TTL_SECONDS,
+        ),
       },
       {
         id: id(2),
         state: "running",
-        labels: labelsFor({ pid: 2000 }, NOW - 6 * 60 * 60 + 1),
+        labels: labelsFor(
+          { pid: 2000 },
+          NOW - DEFAULT_TEST_CONTAINER_TTL_SECONDS + 1,
+        ),
       },
     ]);
 
     await cleanupOrphanedContainers({ run, self, isAlive, now: NOW });
 
     expect(removed).toEqual([["rm", "-f", id(1)]]);
+  });
+
+  it("reports only the IDs docker rm removed", async () => {
+    const { run, removed } = fakeDocker(
+      [
+        { id: id(1), state: "exited", labels: labelsFor({ pid: 3000 }) },
+        { id: id(2), state: "exited", labels: labelsFor({ pid: 3000 }) },
+      ],
+      [],
+      [id(2)],
+    );
+
+    const result = await cleanupOrphanedContainers({
+      run,
+      self,
+      isAlive,
+      now: NOW,
+    });
+
+    expect(removed).toEqual([["rm", "-f", id(1), id(2)]]);
+    expect(result).toEqual([id(1)]);
   });
 
   it("never removes a container named by a malformed row", async () => {
@@ -247,31 +286,5 @@ describe("cleanupOrphanedContainers", () => {
     expect(
       await cleanupOrphanedContainers({ run, self, isAlive, now: NOW }),
     ).toEqual([]);
-  });
-});
-
-describe("startReaper", () => {
-  it("watches the owner pid from its own process group", () => {
-    const spawned: Parameters<Spawn>[0][] = [];
-    let unrefs = 0;
-    const spawn: Spawn = (options) => {
-      spawned.push(options);
-      return {
-        unref: () => {
-          unrefs += 1;
-        },
-      };
-    };
-
-    startReaper(id(1), 4242, spawn);
-
-    expect(spawned).toHaveLength(1);
-    expect(spawned[0]?.detached).toBe(true);
-    expect(spawned[0]?.cmd).toEqual([
-      "sh",
-      "-c",
-      `while kill -0 4242 2>/dev/null; do sleep 1; done; docker rm -f ${id(1)} >/dev/null 2>&1`,
-    ]);
-    expect(unrefs).toBe(1);
   });
 });

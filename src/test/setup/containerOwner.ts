@@ -43,11 +43,56 @@ export const EXPIRES_AT_LABEL_SUFFIX = "expires-at";
 
 /**
  * How long a test container lives before any run's sweep may remove it,
- * whoever owns it. Far beyond any suite, it backs up the owner checks for a
- * container whose owner can never be verified as gone: a run whose reaper died
- * with its pid namespace or process group, or one on a host without /proc
+ * whoever owns it, unless `TEST_CONTAINER_TTL_SECONDS` overrides it. Far
+ * beyond any suite, it backs up the owner checks for a container whose owner
+ * can never be verified as gone: a run whose reaper was killed, or one from
+ * another host, pid namespace or boot
  */
-export const TEST_CONTAINER_TTL_SECONDS = 6 * 60 * 60;
+export const DEFAULT_TEST_CONTAINER_TTL_SECONDS = 6 * 60 * 60;
+
+/**
+ * The shortest TTL an override may set, so a typo cannot expire a live run's
+ * database mid-suite
+ */
+export const MIN_TEST_CONTAINER_TTL_SECONDS = 10 * 60;
+
+/** Digits only, no sign, no leading zero: rejects "0x10", "1e3", " 5 ", "+7" */
+const POSITIVE_INTEGER = /^[1-9]\d*$/;
+
+/** A strictly written positive integer, or null */
+export const parsePositiveInteger = (value: string): number | null => {
+  if (!POSITIVE_INTEGER.test(value)) return null;
+
+  const parsed = Number(value);
+
+  return Number.isSafeInteger(parsed) ? parsed : null;
+};
+
+/**
+ * The container TTL in seconds: `TEST_CONTAINER_TTL_SECONDS` when it is a
+ * positive integer of at least MIN_TEST_CONTAINER_TTL_SECONDS, otherwise the
+ * default, with a warning when the override was set but unusable
+ */
+export const testContainerTtlSeconds = (
+  env: Record<string, string | undefined> = process.env,
+  warn: (message: string) => void = console.warn,
+): number => {
+  const raw = env.TEST_CONTAINER_TTL_SECONDS;
+  if (raw === undefined || raw === "") {
+    return DEFAULT_TEST_CONTAINER_TTL_SECONDS;
+  }
+
+  const parsed = parsePositiveInteger(raw);
+  if (parsed === null || parsed < MIN_TEST_CONTAINER_TTL_SECONDS) {
+    warn(
+      `TEST_CONTAINER_TTL_SECONDS must be a whole number of seconds, at least ${MIN_TEST_CONTAINER_TTL_SECONDS}; using ${DEFAULT_TEST_CONTAINER_TTL_SECONDS}`,
+    );
+
+    return DEFAULT_TEST_CONTAINER_TTL_SECONDS;
+  }
+
+  return parsed;
+};
 
 /** Runs a docker command, returning its exit code and stdout */
 export type Docker = (args: string[]) => { exitCode: number; stdout: string };
@@ -100,30 +145,27 @@ export const ownerLabels = (
   labelKey: string,
   owner: ContainerOwner,
   startedAt: number = nowInSeconds(),
+  ttlSeconds: number = testContainerTtlSeconds(),
 ): Record<string, string> => ({
   [labelKey]: String(owner.pid),
   [`${labelKey}.${OWNER_LABEL_SUFFIXES.host}`]: owner.host,
   [`${labelKey}.${OWNER_LABEL_SUFFIXES.pidNamespace}`]:
     owner.pidNamespace ?? "",
   [`${labelKey}.${OWNER_LABEL_SUFFIXES.bootId}`]: owner.bootId ?? "",
-  [`${labelKey}.${EXPIRES_AT_LABEL_SUFFIX}`]: String(
-    startedAt + TEST_CONTAINER_TTL_SECONDS,
-  ),
+  [`${labelKey}.${EXPIRES_AT_LABEL_SUFFIX}`]: String(startedAt + ttlSeconds),
 });
 
 /** States in which a container holds no live database */
 const FINISHED_STATES: ReadonlySet<string> = new Set(["exited", "dead"]);
 
-/** Whether the container is past its expires-at label */
+/**
+ * Whether the container is past its expires-at label. Only a strictly written
+ * positive integer counts, so a malformed label never expires a container
+ */
 const hasExpired = (container: ListedContainer, now: number): boolean => {
-  const expiresAt = Number(container.expiresAt);
+  const expiresAt = parsePositiveInteger(container.expiresAt);
 
-  return (
-    container.expiresAt !== "" &&
-    Number.isInteger(expiresAt) &&
-    expiresAt > 0 &&
-    now >= expiresAt
-  );
+  return expiresAt !== null && now >= expiresAt;
 };
 
 /**
@@ -216,7 +258,9 @@ export interface SweepDeps {
 
 /**
  * Remove the containers carrying `labelKey` that isOrphanedContainer allows,
- * by ID, and return their IDs
+ * by ID, and return the IDs `docker rm` reported removing. `docker rm` prints
+ * each container it removed, so an ID that was requested but not removed (gone
+ * already, or the daemon refused) is not reported
  */
 export const sweepOrphanedContainers = (
   labelKey: string,
@@ -240,8 +284,57 @@ export const sweepOrphanedContainers = (
   const orphanIds = parseListedContainers(listed.stdout)
     .filter((container) => isOrphanedContainer(container, self, isAlive, now))
     .map((container) => container.id);
+  if (orphanIds.length === 0) return [];
 
-  if (orphanIds.length > 0) run(["rm", "-f", ...orphanIds]);
+  const removed = new Set(
+    run(["rm", "-f", ...orphanIds])
+      .stdout.split("\n")
+      .map((line) => line.trim()),
+  );
 
-  return orphanIds;
+  return orphanIds.filter((id) => removed.has(id));
+};
+
+/** Starts a process, as Bun.spawn does */
+export type Spawn = (options: {
+  cmd: string[];
+  stdio: ["ignore", "ignore", "ignore"];
+  detached: boolean;
+}) => { unref: () => void };
+
+/**
+ * Start a reaper that removes the container once the owner process exits,
+ * however it exits. `bun test` emits no `exit` event, and a hook that times
+ * out or a killed run skips the preload's teardown. The reaper runs in its
+ * own process group, so the Ctrl-C that stops the run does not stop it too.
+ * The pid and ID reach the shell as positional arguments, never as script
+ * text. Limits: a reaper killed directly, or a pid reused within its ~1s
+ * poll, leaves the container to the orphan sweep and its expires-at label
+ */
+export const startReaper = (
+  containerId: string,
+  ownerPid: number = process.pid,
+  spawn: Spawn = Bun.spawn,
+): void => {
+  if (!/^[0-9a-f]{64}$/.test(containerId)) {
+    throw new Error(
+      `Reaper needs a full container ID, got ${JSON.stringify(containerId)}`,
+    );
+  }
+  if (!Number.isSafeInteger(ownerPid) || ownerPid <= 0) {
+    throw new Error(`Reaper needs a positive owner pid, got ${ownerPid}`);
+  }
+
+  spawn({
+    cmd: [
+      "sh",
+      "-c",
+      'while kill -0 "$1" 2>/dev/null; do sleep 1; done; docker rm -f "$2" >/dev/null 2>&1',
+      "sh",
+      String(ownerPid),
+      containerId,
+    ],
+    stdio: ["ignore", "ignore", "ignore"],
+    detached: true,
+  }).unref();
 };
