@@ -344,11 +344,13 @@ describe("describeDockerFailure", () => {
   const result = (fields: {
     exitCode?: number | null;
     exitedDueToTimeout?: boolean;
+    signalCode?: string;
     stdout?: string;
     stderr?: string;
   }) => ({
     exitCode: fields.exitCode === undefined ? 1 : fields.exitCode,
     exitedDueToTimeout: fields.exitedDueToTimeout,
+    signalCode: fields.signalCode ?? null,
     stdout: fields.stdout ?? "",
     stderr: fields.stderr ?? "",
   });
@@ -368,6 +370,39 @@ describe("describeDockerFailure", () => {
     expect(describeDockerFailure(killed, 50)).toBe("timed out after 50ms");
   });
 
+  it("names the signal that killed a command without a timeout", () => {
+    expect(
+      describeDockerFailure(
+        result({ exitCode: null, signalCode: "SIGKILL", stderr: "partial" }),
+        300_000,
+      ),
+    ).toBe("was killed by SIGKILL");
+  });
+
+  it("reads the signal from a real spawn killed from outside", () => {
+    const killed = Bun.spawnSync({ cmd: ["sh", "-c", "kill -KILL $$"] });
+
+    expect(describeDockerFailure(killed, 300_000)).toBe(
+      "was killed by SIGKILL",
+    );
+  });
+
+  it("reports a malformed ID from a command that exited 0 before stderr", () => {
+    expect(
+      describeDockerFailure(
+        result({
+          exitCode: 0,
+          stdout: "not-an-id\n",
+          stderr: "WARNING: image platform does not match\n",
+        }),
+        1,
+      ),
+    ).toBe('exited 0 with unexpected output "not-an-id"');
+    expect(describeDockerFailure(result({ exitCode: 0 }), 1)).toBe(
+      'exited 0 with unexpected output ""',
+    );
+  });
+
   it("otherwise reports stderr, then stdout, then the exit code", () => {
     expect(
       describeDockerFailure(
@@ -375,9 +410,9 @@ describe("describeDockerFailure", () => {
         1,
       ),
     ).toBe("docker: Error response from daemon");
-    expect(
-      describeDockerFailure(result({ exitCode: 0, stdout: "abc\n" }), 1),
-    ).toBe('unexpected output "abc"');
+    expect(describeDockerFailure(result({ stdout: "abc\n" }), 1)).toBe(
+      'unexpected output "abc"',
+    );
     expect(describeDockerFailure(result({ exitCode: 125 }), 1)).toBe(
       "exit code 125",
     );

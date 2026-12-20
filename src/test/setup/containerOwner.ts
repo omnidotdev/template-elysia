@@ -123,24 +123,33 @@ export const docker: Docker = (args) => {
 export interface DockerResult {
   exitCode: number | null;
   exitedDueToTimeout?: boolean;
+  signalCode?: string | null;
   stdout: { toString: () => string };
   stderr: { toString: () => string };
 }
 
 /**
  * Why a docker command failed, for an error message: that it was killed after
- * `timeoutMs`, else its stderr, else what it printed, else its exit code
+ * `timeoutMs`, or by which signal; for a command that exited 0, the output it
+ * printed instead of what was expected (its stderr may hold only warnings);
+ * otherwise its stderr, else what it printed, else its exit code
  */
 export const describeDockerFailure = (
   result: DockerResult,
   timeoutMs: number,
 ): string => {
   if (result.exitedDueToTimeout) return `timed out after ${timeoutMs}ms`;
+  if (result.exitCode === null && result.signalCode) {
+    return `was killed by ${result.signalCode}`;
+  }
+
+  const stdout = result.stdout.toString().trim();
+  if (result.exitCode === 0) {
+    return `exited 0 with unexpected output ${JSON.stringify(stdout)}`;
+  }
 
   const stderr = result.stderr.toString().trim();
   if (stderr) return stderr;
-
-  const stdout = result.stdout.toString().trim();
   if (stdout) return `unexpected output ${JSON.stringify(stdout)}`;
 
   return `exit code ${result.exitCode ?? "none"}`;
