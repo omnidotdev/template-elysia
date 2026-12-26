@@ -81,6 +81,54 @@ const executor = new PgExecutor({
     });
   }
 });
+const deletedIdentityIdentifier = sql.identifier("public", "deleted_identity");
+const deletedIdentityCodec = recordCodec({
+  name: "deletedIdentity",
+  identifier: deletedIdentityIdentifier,
+  attributes: {
+    __proto__: null,
+    identity_hash: {
+      description: undefined,
+      codec: TYPES.text,
+      notNull: true,
+      hasDefault: false,
+      extensions: {
+        tags: {},
+        canSelect: true,
+        canInsert: true,
+        canUpdate: true
+      }
+    },
+    deleted_at: {
+      description: undefined,
+      codec: TYPES.timestamptz,
+      notNull: true,
+      hasDefault: true,
+      extensions: {
+        tags: {},
+        canSelect: true,
+        canInsert: true,
+        canUpdate: true,
+        isIndexed: false
+      }
+    }
+  },
+  description: undefined,
+  extensions: {
+    oid: "16439",
+    isTableLike: true,
+    pg: {
+      serviceName: "main",
+      schemaName: "public",
+      name: "deleted_identity"
+    },
+    tags: {
+      __proto__: null,
+      behavior: "-*"
+    }
+  },
+  executor: executor
+});
 const userIdentifier = sql.identifier("public", "user");
 const spec_user = {
   name: "user",
@@ -140,7 +188,7 @@ const spec_user = {
   },
   description: undefined,
   extensions: {
-    oid: "16408",
+    oid: "16407",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -244,7 +292,7 @@ const spec_post = {
   },
   description: undefined,
   extensions: {
-    oid: "16398",
+    oid: "16397",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -372,7 +420,7 @@ const spec_workspace = {
   },
   description: undefined,
   extensions: {
-    oid: "16427",
+    oid: "16426",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -487,16 +535,54 @@ const registry = makeRegistry({
   },
   pgCodecs: {
     __proto__: null,
+    deletedIdentity: deletedIdentityCodec,
+    text: TYPES.text,
+    timestamptz: TYPES.timestamptz,
     user: userCodec,
     uuid: TYPES.uuid,
-    timestamptz: TYPES.timestamptz,
     post: postCodec,
-    text: TYPES.text,
     workspace: workspaceCodec,
     timestamp: TYPES.timestamp
   },
   pgResources: {
     __proto__: null,
+    deleted_identity: {
+      executor: executor,
+      name: "deleted_identity",
+      identifier: "main.public.deleted_identity",
+      from: deletedIdentityIdentifier,
+      codec: deletedIdentityCodec,
+      uniques: [{
+        isPrimary: true,
+        attributes: ["identity_hash"],
+        description: undefined,
+        extensions: {
+          tags: {
+            __proto__: null
+          }
+        }
+      }],
+      isVirtual: false,
+      description: undefined,
+      extensions: {
+        description: undefined,
+        pg: {
+          serviceName: "main",
+          schemaName: "public",
+          name: "deleted_identity"
+        },
+        isInsertable: true,
+        isUpdatable: true,
+        isDeletable: true,
+        tags: {
+          behavior: "-*"
+        },
+        canSelect: true,
+        canInsert: true,
+        canUpdate: true,
+        canDelete: true
+      }
+    },
     user: registryConfig_pgResources_user_user,
     post: registryConfig_pgResources_post_post,
     workspace: {

@@ -64,6 +64,10 @@ describe("GraphQL schema surface", () => {
     expect(Subscription).toEqual([]);
   });
 
+  test("deleted accounts stay out of the schema", () => {
+    expect(schema.getType("DeletedIdentity")).toBeUndefined();
+  });
+
   test("every table read is tenant scoped", () => {
     const reads = findTableReadFields(schema);
 

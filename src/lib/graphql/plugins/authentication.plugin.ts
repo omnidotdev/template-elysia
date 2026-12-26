@@ -1,4 +1,5 @@
 import { useGenericAuth } from "@envelop/generic-auth";
+import { upsertActiveUser } from "@omnidotdev/providers/deleted-identity";
 import {
   AuthenticationError as TokenRefusedError,
   createAccessTokenVerifier,
@@ -111,17 +112,29 @@ const createResolveUser =
 
       const { identityProviderId, ...rest } = insertedUser;
 
-      const [user] = await ctx.db
-        .insert(userTable)
-        .values(insertedUser)
-        .onConflictDoUpdate({
-          target: userTable.identityProviderId,
-          set: {
-            ...rest,
-            updatedAt: new Date().toISOString(),
-          },
-        })
-        .returning();
+      // Refused (null, so `protect-all` rejects the request) when the account
+      // was deleted: its token can outlive the deletion (cached claims, an
+      // unexpired JWT) and must not create the user again. The check and the
+      // write share the identity lock with `deleteAccountData`
+      const user = await upsertActiveUser(
+        ctx.db,
+        identityProviderId,
+        async (tx) => {
+          const [upserted] = await tx
+            .insert(userTable)
+            .values(insertedUser)
+            .onConflictDoUpdate({
+              target: userTable.identityProviderId,
+              set: {
+                ...rest,
+                updatedAt: new Date().toISOString(),
+              },
+            })
+            .returning();
+
+          return upserted;
+        },
+      );
 
       return user ?? null;
     } catch (err) {
