@@ -1,10 +1,10 @@
 /**
  * IDP webhook handler for Gatekeeper identity events.
  *
- * `user.deleted` deletes what the product keeps for the account (see
- * `deleteAccountData`); `organization.deleted` is where a workspace's data,
- * a personal workspace's included, is deleted. Extend both for the product's
- * own tables
+ * `user.deleted` records the account as deleted, so sign-in refuses it, and
+ * deletes what the product keeps for it (see `deleteAccountData`);
+ * `organization.deleted` is where a workspace's data, a personal workspace's
+ * included, is deleted. Extend both for the product's own tables
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -17,9 +17,6 @@ import describeError from "lib/logging/describeError";
 import { deleteAccountData } from "./accountDeletion";
 
 type Db = typeof dbPool;
-
-/** Gatekeeper user ids, as the user table stores them (a uuid column) */
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Ids Gatekeeper issues; anything else is refused before touching data */
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -37,11 +34,7 @@ const verifySignature = (
 
 /** Delete what the product keeps for a deleted Gatekeeper account */
 const handleUserDeleted = async (db: Db, userId: string): Promise<void> => {
-  // The user table stores Gatekeeper ids as uuids, so any other id was never
-  // kept (and would fail the uuid comparison)
-  const deleted = UUID.test(userId)
-    ? await deleteAccountData(db, userId)
-    : false;
+  const deleted = await deleteAccountData(db, userId);
 
   // biome-ignore lint/suspicious/noConsole: structured logging
   console.log(

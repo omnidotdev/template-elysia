@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHmac } from "node:crypto";
 
 import { cors } from "@elysiajs/cors";
+import { deletedIdentityHash } from "@omnidotdev/providers/deleted-identity";
 import { Elysia } from "elysia";
 
 import { corsAllowedOrigins } from "lib/config/env.config";
@@ -81,7 +82,8 @@ const snapshot = async () =>
     await query(
       `select
         (select count(*)::int from "user") as users,
-        (select count(*)::int from post) as posts`,
+        (select count(*)::int from post) as posts,
+        (select count(*)::int from deleted_identity) as "deletedIdentities"`,
     )
   )[0];
 
@@ -89,7 +91,7 @@ let deletedId: string;
 let otherId: string;
 
 beforeEach(async () => {
-  await query(`truncate table "user", post cascade`);
+  await query(`truncate table "user", post, deleted_identity cascade`);
 
   const insertUser = async (sub: string) =>
     (
@@ -125,6 +127,19 @@ describe("POST /webhooks/idp", () => {
     ).toHaveLength(1);
   });
 
+  test("user.deleted records the account by hash, never its id", async () => {
+    await deliverIdp(userDeleted);
+
+    const recorded = await query<{ identity_hash: string }>(
+      "select identity_hash from deleted_identity",
+    );
+
+    expect(recorded).toEqual([
+      { identity_hash: deletedIdentityHash(DELETED_SUB) },
+    ]);
+    expect(JSON.stringify(recorded)).not.toContain(DELETED_SUB);
+  });
+
   test("a user.deleted redelivery changes nothing", async () => {
     await deliverIdp(userDeleted);
     const after = await snapshot();
@@ -135,13 +150,16 @@ describe("POST /webhooks/idp", () => {
     expect(await snapshot()).toEqual(after);
   });
 
-  test("an account the product never saw is acknowledged", async () => {
+  test("an account the product never saw is recorded and acknowledged", async () => {
     const before = await snapshot();
 
     const res = await deliverIdp({ ...userDeleted, userId: "not-a-uuid" });
 
     expect(res.status).toBe(200);
-    expect(await snapshot()).toEqual(before);
+    expect(await snapshot()).toEqual({
+      ...before,
+      deletedIdentities: (before?.deletedIdentities as number) + 1,
+    });
   });
 
   test("organization.deleted is acknowledged", async () => {

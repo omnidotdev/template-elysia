@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
 import { resolveAccessTokenMode } from "@omnidotdev/providers/graphql";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { AUTH_AUDIENCES, AUTH_BASE_URL } from "lib/config/env.config";
+import { dbPool } from "lib/db";
 import { createApiAccessTokenVerifier } from "lib/graphql/plugins/authentication.plugin";
+import { deleteAccountData } from "lib/idp/accountDeletion";
 import { HttpResponse, http } from "msw";
 import {
   generateTestToken,
@@ -71,6 +73,82 @@ describe("GraphQL auth via useAuth", () => {
     const json = await res.json();
 
     expect(json.errors).toBeUndefined();
+  });
+});
+
+describe("deleted accounts", () => {
+  const usersOf = async (identityProviderId: string) =>
+    (
+      await globalThis.__TEST_DATABASE__.pool.query(
+        `select id from "user" where identity_provider_id = $1`,
+        [identityProviderId],
+      )
+    ).rows;
+
+  /**
+   * A token for a fresh account of this test's own, so its deletion record
+   * touches no other test. Userinfo answers for the same subject, which the
+   * verifier checks against the token
+   */
+  const tokenFor = (sub: string) => {
+    mswServer.use(
+      http.get(`${AUTH_BASE_URL}/oauth2/userinfo`, () =>
+        HttpResponse.json({ sub, email: TEST_USER.email }),
+      ),
+    );
+
+    return generateTestToken({ sub, jti: crypto.randomUUID() });
+  };
+
+  test("a token still valid after the account's deletion cannot create its user again", async () => {
+    const sub = crypto.randomUUID();
+    const { verifier } = makeVerifier("enforce");
+
+    expect((await request(await tokenFor(sub), verifier)).status).toBe(200);
+    expect(await usersOf(sub)).toHaveLength(1);
+
+    // What `user.deleted` runs
+    expect(await deleteAccountData(dbPool, sub)).toBe(true);
+
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect((await request(await tokenFor(sub), verifier)).status).toBe(401);
+
+      // One line, and no id in it
+      const refusals = warn.mock.calls
+        .map((args) => args.map(String).join(" "))
+        .filter((line) => line.includes("Sign-in refused"));
+      expect(refusals).toHaveLength(1);
+      expect(refusals[0]).not.toContain(sub);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(await usersOf(sub)).toHaveLength(0);
+  });
+
+  test("an existing user's request opens no guard transaction", async () => {
+    const sub = crypto.randomUUID();
+    const { verifier } = makeVerifier("enforce");
+    expect((await request(await tokenFor(sub), verifier)).status).toBe(200);
+
+    const transaction = spyOn(globalThis.__TEST_DATABASE__.db, "transaction");
+    try {
+      expect((await request(await tokenFor(sub), verifier)).status).toBe(200);
+      expect(transaction).not.toHaveBeenCalled();
+    } finally {
+      transaction.mockRestore();
+    }
+    expect(await usersOf(sub)).toHaveLength(1);
+  });
+
+  test("a deleted account the product never saw is refused at its first sign-in", async () => {
+    const sub = crypto.randomUUID();
+    const { verifier } = makeVerifier("enforce");
+
+    expect(await deleteAccountData(dbPool, sub)).toBe(false);
+
+    expect((await request(await tokenFor(sub), verifier)).status).toBe(401);
+    expect(await usersOf(sub)).toHaveLength(0);
   });
 });
 
