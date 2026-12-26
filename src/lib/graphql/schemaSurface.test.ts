@@ -65,7 +65,11 @@ describe("GraphQL schema surface", () => {
   });
 
   test("deleted accounts stay out of the schema", () => {
+    // No type, query, or mutation: a generated delete would let a deleted
+    // account sign in and be created again
     expect(schema.getType("DeletedIdentity")).toBeUndefined();
+    expect(printSchema(schema)).not.toMatch(/deletedIdentit/i);
+    expect(printSchema(executableSchema)).not.toMatch(/deletedIdentit/i);
   });
 
   test("every table read is tenant scoped", () => {

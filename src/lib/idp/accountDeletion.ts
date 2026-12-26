@@ -15,7 +15,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * `identityProviderId`, in one transaction. The template keeps a user row and
  * the posts that cascade off it, all of it the person's own.
  *
- * The account is recorded as deleted first, in the same transaction, which
+ * The account is recorded as deleted first, in the same `read committed`
+ * transaction (the guard needs it, whatever the database default), which
  * takes the identity lock before any row lock: a sign-in creating the user
  * (`upsertActiveUser` in the authentication plugin) either committed before
  * this reads the user, so it is deleted here, or waits and is then refused.
@@ -48,22 +49,25 @@ export const deleteAccountData = (
   db: Db,
   identityProviderId: string,
 ): Promise<boolean> =>
-  db.transaction(async (tx) => {
-    await recordDeletedIdentity(tx, identityProviderId);
+  db.transaction(
+    async (tx) => {
+      await recordDeletedIdentity(tx, identityProviderId);
 
-    // The user table stores Gatekeeper ids as uuids, so any other id was never
-    // kept (and would fail the uuid comparison)
-    if (!UUID.test(identityProviderId)) return false;
+      // The user table stores Gatekeeper ids as uuids, so any other id was never
+      // kept (and would fail the uuid comparison)
+      if (!UUID.test(identityProviderId)) return false;
 
-    const [user] = await tx
-      .select({ id: userTable.id })
-      .from(userTable)
-      .where(eq(userTable.identityProviderId, identityProviderId))
-      .for("update");
+      const [user] = await tx
+        .select({ id: userTable.id })
+        .from(userTable)
+        .where(eq(userTable.identityProviderId, identityProviderId))
+        .for("update");
 
-    if (!user) return false;
+      if (!user) return false;
 
-    await tx.delete(userTable).where(eq(userTable.id, user.id));
+      await tx.delete(userTable).where(eq(userTable.id, user.id));
 
-    return true;
-  });
+      return true;
+    },
+    { isolationLevel: "read committed" },
+  );

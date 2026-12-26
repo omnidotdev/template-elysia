@@ -24,6 +24,7 @@
  * until it is
  */
 
+import { deletedIdentitySmartTags } from "@omnidotdev/providers/deleted-identity";
 import { EXPORTABLE } from "graphile-export";
 import { TYPES, listOfCodec } from "postgraphile/@dataplan/pg";
 import { context, lambda, sideEffect } from "postgraphile/grafast";
@@ -267,8 +268,9 @@ export const TenancyTagsPlugin = makeJSONPgSmartTagsPlugin({
     class: {
       // Created and refreshed from the access token at sign-in
       "public.user": { tags: { behavior: "-insert -update -delete" } },
-      // Internal only: records deleted accounts for sign-in to refuse
-      "public.deleted_identity": { tags: { behavior: "-*" } },
+      // Internal only, never in the schema: a generated delete would let a
+      // deleted account sign in and be created again
+      ...deletedIdentitySmartTags.class,
       "public.workspace": {
         attribute: {
           id: { tags: { behavior: "-update" } },

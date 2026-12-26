@@ -61,7 +61,7 @@
     "@escape.tech/graphql-armor": "^3.2.0",
     "@graphile/simplify-inflection": "^8.0.0-rc.3",
     "@graphql-yoga/plugin-disable-introspection": "^2.19.0",
-    "@omnidotdev/providers": "github:omnidotdev/providers#c517e6e1cb5359748c8d6f841923fcf10bef277b",
+    "@omnidotdev/providers": "github:omnidotdev/providers#e71a9b4af4238b243cc3098442386fe7ec8ae8eb",
     "@opentelemetry/api": "^1.10.0",
     "@tanstack/query-core": "^5.90.20",
     "drizzle-orm": "^0.45.1",
