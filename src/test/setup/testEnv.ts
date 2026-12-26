@@ -16,3 +16,8 @@ process.env.AUTHZ_SERVICE_KEY ??= "test-warden-service-key";
 // it). AUTH_AUDIENCE_MODE stays unset, so the API runs in `log` mode as a new
 // deployment does; tests that need `enforce` pass their own verifier
 process.env.AUTH_AUDIENCE ??= "https://api.template.test";
+
+// Webhook secrets, so the webhooks mounted as the server mounts them verify
+// signed deliveries (each route refuses every delivery without one)
+process.env.AUTH_WEBHOOK_SECRET ??= "test-idp-webhook-secret";
+process.env.BILLING_WEBHOOK_SECRET ??= "test-billing-webhook-secret";
