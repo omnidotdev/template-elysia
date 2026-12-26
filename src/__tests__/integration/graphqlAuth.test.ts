@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
 import { resolveAccessTokenMode } from "@omnidotdev/providers/graphql";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -110,8 +110,35 @@ describe("deleted accounts", () => {
     // What `user.deleted` runs
     expect(await deleteAccountData(dbPool, sub)).toBe(true);
 
-    expect((await request(await tokenFor(sub), verifier)).status).toBe(401);
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect((await request(await tokenFor(sub), verifier)).status).toBe(401);
+
+      // One line, and no id in it
+      const refusals = warn.mock.calls
+        .map((args) => args.map(String).join(" "))
+        .filter((line) => line.includes("Sign-in refused"));
+      expect(refusals).toHaveLength(1);
+      expect(refusals[0]).not.toContain(sub);
+    } finally {
+      warn.mockRestore();
+    }
     expect(await usersOf(sub)).toHaveLength(0);
+  });
+
+  test("an existing user's request opens no guard transaction", async () => {
+    const sub = crypto.randomUUID();
+    const { verifier } = makeVerifier("enforce");
+    expect((await request(await tokenFor(sub), verifier)).status).toBe(200);
+
+    const transaction = spyOn(globalThis.__TEST_DATABASE__.db, "transaction");
+    try {
+      expect((await request(await tokenFor(sub), verifier)).status).toBe(200);
+      expect(transaction).not.toHaveBeenCalled();
+    } finally {
+      transaction.mockRestore();
+    }
+    expect(await usersOf(sub)).toHaveLength(1);
   });
 
   test("a deleted account the product never saw is refused at its first sign-in", async () => {

@@ -7,6 +7,7 @@ import {
   createGetOrganizationClaimsFromCache,
   resolveAccessTokenMode,
 } from "@omnidotdev/providers/graphql";
+import { eq } from "drizzle-orm";
 
 import {
   AUTH_AUDIENCES,
@@ -112,10 +113,21 @@ const createResolveUser =
 
       const { identityProviderId, ...rest } = insertedUser;
 
-      // Refused (null, so `protect-all` rejects the request) when the account
-      // was deleted: its token can outlive the deletion (cached claims, an
-      // unexpired JWT) and must not create the user again. The check and the
-      // write share the identity lock with `deleteAccountData`
+      // An existing user is used as is, with no lock: `deleteAccountData`
+      // records the deletion and deletes the user in one transaction, so a
+      // user found here belongs to an account not yet deleted
+      const [existing] = await ctx.db
+        .select()
+        .from(userTable)
+        .where(eq(userTable.identityProviderId, identityProviderId));
+
+      if (existing) return existing;
+
+      // A missing user is created under the identity lock it shares with
+      // `deleteAccountData`, and refused (null, so `protect-all` rejects the
+      // request) when the account was deleted: its token can outlive the
+      // deletion (cached claims, an unexpired JWT) and must not create the
+      // user again
       const user = await upsertActiveUser(
         ctx.db,
         identityProviderId,
@@ -135,6 +147,9 @@ const createResolveUser =
           return upserted;
         },
       );
+
+      if (!user)
+        console.warn("[Auth] Sign-in refused: the account was deleted");
 
       return user ?? null;
     } catch (err) {
