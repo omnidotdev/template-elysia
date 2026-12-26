@@ -115,7 +115,9 @@ const createResolveUser =
 
       // An existing user is used as is, with no lock: `deleteAccountData`
       // records the deletion and deletes the user in one transaction, so a
-      // user found here belongs to an account not yet deleted
+      // user found here belongs to an account not yet deleted. Every other
+      // path that creates a user row must go through `upsertActiveUser`, or
+      // the lookup-first path lets a deleted account back in
       const [existing] = await ctx.db
         .select()
         .from(userTable)

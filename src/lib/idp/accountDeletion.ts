@@ -43,6 +43,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  *   workspace rows by id, then member rows) shared with
  *   `organization.deleted`, since Gatekeeper sends both at once for a
  *   personal workspace
+ * - Every other path that creates a user row (invites, assignment stubs,
+ *   event consumers) must go through `upsertActiveUser`, or sign-in's
+ *   lookup-first path lets a deleted account back in
  * @returns Whether a user was deleted
  */
 export const deleteAccountData = (
