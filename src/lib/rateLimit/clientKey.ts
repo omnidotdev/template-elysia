@@ -1,5 +1,6 @@
 import { clientIpKey } from "@omnidotdev/providers";
-import { rateLimit } from "elysia-rate-limit";
+
+import { refundingRateLimit } from "./refundingRateLimit";
 
 /**
  * Proxies in front of the API that write `x-forwarded-for`: every public host
@@ -39,7 +40,7 @@ export const rateLimitKey = (
 
 /** The global rate limiter: 100 requests a minute for each client */
 export const globalRateLimit = () =>
-  rateLimit({
+  refundingRateLimit({
     max: 100,
     duration: 60_000,
     // the client the proxy recorded, never the ingress itself

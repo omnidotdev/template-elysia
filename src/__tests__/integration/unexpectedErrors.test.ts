@@ -9,19 +9,22 @@ import {
 } from "bun:test";
 import { createHmac } from "node:crypto";
 
-import { cors } from "@elysiajs/cors";
 import { yoga } from "@elysiajs/graphql-yoga";
+import createApp from "app";
 import { eq } from "drizzle-orm";
 import { Elysia, redirect, t } from "elysia";
 import { GraphQLError } from "graphql";
 import { createSchema } from "graphql-yoga";
+import { http, passthrough } from "msw";
 import webhooks from "webhooks";
 
+import { corsAllowedOrigins } from "lib/config/env.config";
 import { dbPool, pgPool } from "lib/db";
 import { userTable } from "lib/db/schema";
 import errorHandler from "lib/errors/errorHandler";
 import { organizationMiddleware } from "lib/middleware";
-import { globalRateLimit } from "lib/rateLimit/clientKey";
+import { authz } from "lib/providers";
+import { mswServer } from "test/setup";
 
 /**
  * Every route answers an unexpected failure with the same generic message, and
@@ -29,7 +32,7 @@ import { globalRateLimit } from "lib/rateLimit/clientKey";
  * real one, made to fail at the database driver
  */
 
-const ORIGIN = "https://app.test";
+const ORIGIN = corsAllowedOrigins[0] as string;
 const PRIVATE_DETAIL = "private detail";
 
 /** Routes that fail, or answer on purpose, in ways of their own */
@@ -42,7 +45,13 @@ const probeRoutes = new Elysia({ prefix: "/probe" })
   )
   .get("/upstream", () => {
     // Carries the upstream's status, which is not the caller's
-    throw Object.assign(new Error(PRIVATE_DETAIL), { status: 401 });
+    throw Object.assign(new Error(PRIVATE_DETAIL), {
+      status: 401,
+      type: "api_error",
+      code: PRIVATE_DETAIL,
+      statusCode: 401,
+      requestId: "req_1",
+    });
   })
   .get("/status-set", ({ set }) => {
     set.status = 403;
@@ -69,11 +78,8 @@ const workspaceApp = (session?: object) =>
     .use(organizationMiddleware)
     .get("/:orgSlug", () => "ok");
 
-// Mounted as server.ts mounts them
-const app = new Elysia()
-  .use(errorHandler)
-  .use(cors({ origin: [ORIGIN], methods: ["GET", "POST"] }))
-  .use(globalRateLimit())
+// On the app the server mounts its routes on
+const app = createApp()
   .use(webhooks)
   .use(
     yoga({
@@ -114,6 +120,17 @@ const GENERIC = JSON.stringify({ error: "An error occurred" });
 
 let consoleError: ReturnType<typeof spyOn>;
 
+/** The one log line's first line, its frames checked to be frames only */
+const loggedSummary = () => {
+  expect(consoleError).toHaveBeenCalledTimes(1);
+  const [summary, ...frames] = String(consoleError.mock.calls[0]?.[0]).split(
+    "\n",
+  );
+  for (const frame of frames) expect(frame).toMatch(/^\s+at \S/);
+
+  return { summary, framed: frames.length > 0 };
+};
+
 beforeEach(() => {
   consoleError = spyOn(console, "error").mockImplementation(() => {});
 });
@@ -139,24 +156,30 @@ describe("an unexpected error", () => {
     // Still readable by the app's origin
     expect(response.headers.get("access-control-allow-origin")).toBe(ORIGIN);
 
-    // The whole log: the route's pattern, the error's name and its code
-    expect(consoleError.mock.calls).toEqual([
-      ["[Error] GET /probe/users/:id: Error (57P01)"],
-    ]);
+    // The route's pattern and the error's name and code, never its message
+    expect(loggedSummary()).toEqual({
+      summary: "[Error] GET /probe/users/:id: Error (cause=57P01)",
+      framed: true,
+    });
   });
 
   test.each([
-    ["/probe/upstream", "Error"],
-    ["/probe/status-set", "Error"],
-    ["/probe/not-an-error", "unknown error"],
-  ])("%s is a generic 500", async (path, described) => {
+    [
+      "/probe/upstream",
+      "Error (type=api_error, statusCode=401, requestId=req_1)",
+      true,
+    ],
+    ["/probe/status-set", "Error", true],
+    ["/probe/not-an-error", "unknown error", false],
+  ])("%s is a generic 500", async (path, described, framed) => {
     const response = await send(app, "GET", path);
 
     expect(response.status).toBe(500);
     expect(await response.text()).toBe(GENERIC);
-    expect(consoleError.mock.calls).toEqual([
-      [`[Error] GET ${path}: ${described}`],
-    ]);
+    expect(loggedSummary()).toEqual({
+      summary: `[Error] GET ${path}: ${described}`,
+      framed,
+    });
   });
 });
 
@@ -235,7 +258,14 @@ describe("intended answers are unchanged", () => {
       403,
       "Not a member of this workspace",
     ]);
+    const check = spyOn(authz as NonNullable<typeof authz>, "checkPermission");
+    check.mockResolvedValue(true);
     expect(await answer(member, "/mine")).toEqual([200, "ok"]);
+    check.mockResolvedValue(false);
+    expect(await answer(member, "/mine")).toEqual([
+      403,
+      "Access denied to workspace",
+    ]);
   });
 
   // Must match the secrets set in test/setup/testEnv.ts
@@ -253,4 +283,33 @@ describe("intended answers are unchanged", () => {
     expect(await deliver("{", sign("{"))).toBe(400);
     expect(await deliver("{}", sign("{}"))).toBe(200);
   });
+});
+
+/**
+ * The error handler answers before the limiter's own error hook, so it gives a
+ * failed request's slot back itself (see refundingRateLimit.test.ts)
+ */
+test("a failed request uses no rate limit slot, on a listening server", async () => {
+  const server = createApp()
+    .use(probeRoutes)
+    .get("/fine", () => "ok")
+    .listen(0);
+  // Real requests, past the suite's network mocks
+  mswServer.use(http.all(`${server.server?.url}*`, () => passthrough()));
+
+  try {
+    const remaining = async (path: string) => {
+      const response = await fetch(new URL(path, server.server?.url));
+      await response.text();
+      return Number(response.headers.get("ratelimit-remaining"));
+    };
+
+    const before = await remaining("/fine");
+    for (let i = 0; i < 3; i++) await remaining("/probe/upstream");
+
+    expect(await remaining("/fine")).toBe(before - 1);
+  } finally {
+    await server.stop(true);
+    mswServer.resetHandlers();
+  }
 });

@@ -20,7 +20,7 @@ This is a template repository for a GraphQL-API-enhanced server powered by [Elys
   - Tenant isolation: every generated read and write is scoped to the caller (their own user row and posts) or to their workspace memberships from their access token claims, with Warden as an extra check on writes. Register every new table in `src/lib/graphql/plugins/tenantScope.plugin.ts` (and its owner in `src/lib/authz/tenancy.ts`): the schema surface test fails while any generated read or write is unscoped
   - JWT validation with remote JWKS support via [jose](https://github.com/panva/jose)
   - CORS with configurable allowed origins
-  - Unexpected errors on any route answer a generic 500 (`src/lib/errors/errorHandler.ts`). To refuse a request with a status and message, return or throw `status(...)`, never a plain `Error`
+  - Unexpected errors on REST routes answer a generic 500 (`src/lib/errors/errorHandler.ts`). To refuse a request with a status and message, return or throw `status(...)`, never a plain `Error`
   - Rate limiting with [elysia-rate-limit](https://github.com/rayriffy/elysia-rate-limit)
   - TLS/HTTPS support out of the box
   - GraphQL schema introspection disabled in production environments
