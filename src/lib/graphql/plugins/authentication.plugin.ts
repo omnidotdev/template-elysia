@@ -1,7 +1,7 @@
 import { useGenericAuth } from "@envelop/generic-auth";
 import { upsertActiveUser } from "@omnidotdev/providers/deleted-identity";
 import {
-  AuthenticationError as TokenRefusedError,
+  AuthenticationError,
   createAccessTokenVerifier,
   createAuthQueryClient,
   createGetOrganizationClaimsFromCache,
@@ -16,6 +16,8 @@ import {
   AUTH_CLIENT_IDS,
 } from "lib/config/env.config";
 import { userTable } from "lib/db/schema";
+import { isTokenRefused, sessionUnavailable } from "lib/graphql/sessionErrors";
+import describeError from "lib/logging/describeError";
 
 import type { ResolveUserFn } from "@envelop/generic-auth";
 import type {
@@ -24,16 +26,6 @@ import type {
 } from "@omnidotdev/providers/graphql";
 import type { InsertUser, SelectUser } from "lib/db/schema";
 import type { GraphQLContext } from "lib/graphql/createGraphqlContext";
-
-class AuthenticationError extends Error {
-  readonly code: string;
-
-  constructor(message: string, code: string) {
-    super(message);
-    this.name = "AuthenticationError";
-    this.code = code;
-  }
-}
 
 // Without an audience every JWT would be refused in `enforce` mode and
 // accepted unchecked in `log` mode, so the API refuses to start
@@ -155,16 +147,18 @@ const createResolveUser =
 
       return user ?? null;
     } catch (err) {
-      if (
-        err instanceof AuthenticationError ||
-        err instanceof TokenRefusedError
-      ) {
+      if (err instanceof AuthenticationError) {
         console.error(`[Auth] ${err.code}: ${err.message}`);
       } else {
-        console.error("[Auth] Unexpected error:", err);
+        console.error("[Auth] Unexpected error:", describeError(err));
       }
 
-      return null;
+      // A refused token reads as signed out. Anything else (the identity
+      // provider or the database failing) says nothing about the caller, so the
+      // request fails and their session is kept
+      if (isTokenRefused(err)) return null;
+
+      throw sessionUnavailable();
     }
   };
 
