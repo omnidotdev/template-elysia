@@ -68,7 +68,10 @@ const probeRoutes = new Elysia({ prefix: "/probe" })
   .get("/thrown-redirect", () => {
     throw redirect("/elsewhere");
   })
-  .post("/validated", () => "ok", { body: t.Object({ a: t.String() }) });
+  .post("/validated", () => "ok", { body: t.Object({ a: t.String() }) })
+  .post("/image", () => "ok", {
+    body: t.Object({ file: t.File({ type: "image/png" }) }),
+  });
 
 /** An app with a workspace route, for one caller's session */
 const workspaceApp = (session?: object) =>
@@ -101,7 +104,7 @@ const send = (
   target: { handle: (request: Request) => Promise<Response> },
   method: string,
   path: string,
-  body?: string,
+  body?: string | FormData,
   headers: Record<string, string> = {},
 ) =>
   target.handle(
@@ -109,7 +112,9 @@ const send = (
       method,
       headers: {
         origin: ORIGIN,
-        ...(body !== undefined && { "content-type": "application/json" }),
+        ...(typeof body === "string" && {
+          "content-type": "application/json",
+        }),
         ...headers,
       },
       body,
@@ -220,6 +225,20 @@ describe("intended answers are unchanged", () => {
       type: "validation",
       on: "body",
     });
+  });
+
+  test("a file whose content is not its type is still a 422", async () => {
+    const form = new FormData();
+    form.append("file", new File(["text"], "a.png", { type: "image/png" }));
+
+    const response = await send(app, "POST", "/probe/image", form);
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({
+      type: "validation",
+      on: "body",
+    });
+    expect(consoleError).not.toHaveBeenCalled();
   });
 
   test("a GraphQL error is still answered by GraphQL", async () => {

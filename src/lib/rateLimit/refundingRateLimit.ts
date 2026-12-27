@@ -28,7 +28,6 @@ type RefundingOptions = Partial<
   Omit<Options, "context" | "countFailedRequest" | "generator" | "skip">
 > & {
   generator: (request: Request, server: Elysia["server"]) => string;
-  skip?: (request: Request) => boolean;
 };
 
 /**
@@ -50,8 +49,6 @@ export const refundingRateLimit =
         .use(rateLimit({ ...options, context, countFailedRequest: true }))
         // Runs only for a request the limiter counted and let through
         .onBeforeHandle(({ request, server }) => {
-          if (options.skip?.(request)) return;
-
           const key = options.generator(request, server);
           const window = windowOf(key);
           taken.set(request, [
