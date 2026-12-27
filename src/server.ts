@@ -22,6 +22,7 @@ import {
 } from "lib/config/env.config";
 import { dbPool, pgPool } from "lib/db";
 import ensureDatabase from "lib/db/ensureDatabase";
+import errorHandler from "lib/errors/errorHandler";
 import createGraphqlContext from "lib/graphql/createGraphqlContext";
 import {
   armorPlugin,
@@ -57,6 +58,8 @@ const app = new Elysia({
     },
   }),
 })
+  // generic answer to unexpected errors, ahead of every route
+  .use(errorHandler)
   // security headers
   .onAfterHandle(({ set }) => {
     set.headers["X-Content-Type-Options"] = "nosniff";
