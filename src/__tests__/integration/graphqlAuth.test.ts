@@ -371,7 +371,7 @@ describe("access token audience and client", () => {
     expect((await res.json()).errors).toBeUndefined();
   });
 
-  test("a userinfo outage leaves the caller signed out, not a server error", async () => {
+  test("a userinfo outage reads as unavailable, not as signed out", async () => {
     mswServer.use(
       http.get(`${AUTH_BASE_URL}/oauth2/userinfo`, () =>
         HttpResponse.json({ error: "unavailable" }, { status: 503 }),
@@ -380,7 +380,7 @@ describe("access token audience and client", () => {
     const { verifier } = makeVerifier("enforce");
 
     expect((await request(`opaque-${crypto.randomUUID()}`, verifier)).status).toBe(
-      401,
+      503,
     );
   });
 });
