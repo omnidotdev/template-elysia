@@ -11,7 +11,7 @@
  * relevant relation ("viewer" | "editor" | "admin") on the specific resource:
  *
  *   app.use(organizationMiddleware)
- *      .get("/posts/:id", async ({ organization, params, store }) => {
+ *      .get("/posts/:id", async ({ organization, params, status, store }) => {
  *        const userId = store.session.user.id;
  *        const canView = await authz.checkPermission(
  *          userId,
@@ -19,7 +19,7 @@
  *          params.id,
  *          "viewer",
  *        );
- *        if (!canView) throw new Error("Forbidden");
+ *        if (!canView) return status(403, "Forbidden");
  *        // organization context is available; the action is now authorized
  *      });
  */
@@ -53,7 +53,7 @@ interface OrganizationContext {
  */
 const organizationMiddleware = new Elysia({
   name: "organization-middleware",
-}).derive({ as: "scoped" }, async ({ params, set, store }) => {
+}).derive({ as: "scoped" }, async ({ params, status, store }) => {
   const { orgSlug } = params as { orgSlug?: string };
 
   // skip if not an org-scoped route
@@ -77,15 +77,13 @@ const organizationMiddleware = new Elysia({
   ).session;
 
   if (!session?.user) {
-    set.status = 401;
-    throw new Error("Unauthorized - no session");
+    throw status(401, "Unauthorized - no session");
   }
 
   // Find organization from JWT claims
   const orgClaim = session.organizations?.find((o) => o.slug === orgSlug);
   if (!orgClaim) {
-    set.status = 403;
-    throw new Error("Not a member of this workspace");
+    throw status(403, "Not a member of this workspace");
   }
 
   // Coarse org-entry gate: confirm membership via the authz provider as
@@ -102,8 +100,7 @@ const organizationMiddleware = new Elysia({
     : true;
 
   if (!canAccess) {
-    set.status = 403;
-    throw new Error("Access denied to workspace");
+    throw status(403, "Access denied to workspace");
   }
 
   // Return context for downstream handlers

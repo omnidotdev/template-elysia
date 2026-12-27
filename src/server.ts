@@ -1,25 +1,19 @@
 import { readFileSync } from "node:fs";
 
-import { cors } from "@elysiajs/cors";
 import { yoga } from "@elysiajs/graphql-yoga";
 import { useOpenTelemetry } from "@envelop/opentelemetry";
 import { useParserCache } from "@envelop/parser-cache";
 import { useValidationCache } from "@envelop/validation-cache";
 import { useDisableIntrospection } from "@graphql-yoga/plugin-disable-introspection";
 import { trace } from "@opentelemetry/api";
+import createApp from "app";
 import { sql } from "drizzle-orm";
-import { Elysia } from "elysia";
 import { schema } from "generated/graphql/schema.executable";
 import { useGrafast } from "grafast/envelop";
 import webhooks from "webhooks";
 
 import appConfig from "lib/config/app.config";
-import {
-  PORT,
-  corsAllowedOrigins,
-  isDevEnv,
-  isProdEnv,
-} from "lib/config/env.config";
+import { PORT, isDevEnv, isProdEnv } from "lib/config/env.config";
 import { dbPool, pgPool } from "lib/db";
 import ensureDatabase from "lib/db/ensureDatabase";
 import createGraphqlContext from "lib/graphql/createGraphqlContext";
@@ -28,7 +22,6 @@ import {
   createAuthenticationPlugin,
   organizationsPlugin,
 } from "lib/graphql/plugins";
-import { globalRateLimit } from "lib/rateLimit/clientKey";
 
 const commit = (() => {
   try {
@@ -44,34 +37,7 @@ await ensureDatabase();
 /**
  * Elysia server.
  */
-const app = new Elysia({
-  ...(isDevEnv && {
-    serve: {
-      // https://elysiajs.com/patterns/configuration#serve-tls
-      // https://bun.sh/guides/http/tls
-      // NB: Elysia (and Bun) trust the well-known CA list curated by Mozilla (https://wiki.mozilla.org/CA/Included_Certificates), but they can be customized here if needed (`tls.ca` option)
-      tls: {
-        certFile: "cert.pem",
-        keyFile: "key.pem",
-      },
-    },
-  }),
-})
-  // security headers
-  .onAfterHandle(({ set }) => {
-    set.headers["X-Content-Type-Options"] = "nosniff";
-    set.headers["X-Frame-Options"] = "DENY";
-    set.headers["X-XSS-Protection"] = "1; mode=block";
-    set.headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
-  })
-  .use(
-    cors({
-      origin: corsAllowedOrigins,
-      methods: ["GET", "POST"],
-    }),
-  )
-  // rate limiting
-  .use(globalRateLimit())
+const app = createApp()
   // health check endpoint
   .get("/health", () => ({
     status: "ok",
